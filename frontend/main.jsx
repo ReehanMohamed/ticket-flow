@@ -13,21 +13,34 @@ async function read(path){
   return response.json()
 }
 
+const paymentKey=(accountId,bookingId)=>`tf:mock-pay:${accountId}:${bookingId}`
+
 function App(){
   const [user,setUser]=useState(null)
   const [history,setHistory]=useState([])
   const [historyError,setHistoryError]=useState('')
+  const [payments,setPayments]=useState([])
+  const [paying,setPaying]=useState(null)
+  const [paymentNote,setPaymentNote]=useState('')
   const [revision,update]=useState(0)
   function identity(account){
     setUser(account);setHistory([]);setHistoryError('')
+    setPayments([]);setPaymentNote('')
     select('');report('');setReceipt(null)
   }
   useEffect(()=>{
     let active=true
-    if(user) api('bookings/me').then(async r=>{
-      if(!r.ok) throw Error()
-      const rows=await r.json()
-      if(active){setHistory(rows);setHistoryError('')}
+    if(user) Promise.all(['bookings/me','payments/me'].map(async path=>{
+      const response=await api(path)
+      if(!response.ok) throw Error()
+      return response.json()
+    })).then(([rows,receipts])=>{
+      if(!active) return
+      setHistory(rows);setPayments(receipts);setHistoryError('')
+      // A reload can recover a receipt even when the original response was lost.
+      for(const receipt of receipts){
+        try { sessionStorage.removeItem(paymentKey(user.id,receipt.bookingId)) } catch {}
+      }
     }).catch(()=>{if(active)setHistoryError('History unavailable. Sign in again if your session expired.')})
     return ()=>{active=false}
   },[user,revision])
@@ -63,6 +76,47 @@ function App(){
     setReceipt(null)
     report('')
     load(id)
+    update(n=>n+1)
+  }
+
+  async function pay(bookingId){
+    if(!user || paying!==null || busy) return
+    setPaying(bookingId)
+    setPaymentNote('')
+    const name=paymentKey(user.id,bookingId)
+    let key
+    try {
+      key=sessionStorage.getItem(name) || crypto.randomUUID()
+      sessionStorage.setItem(name,key)
+    } catch {
+      setPaymentNote('Enable session storage to retry safely. No payment was sent.')
+      setPaying(null)
+      return
+    }
+    try {
+      const options=post({bookingId})
+      options.headers['Idempotency-Key']=key
+      const response=await api('payments',options)
+      if(response.status===401){
+        remember(null);identity(null);report('Sign in again to check your reservation.')
+        return
+      }
+      if(response.status===200 || response.status===201){
+        const result=await response.json()
+        setReceipt(current=>current?.id===bookingId?null:current)
+        setPaymentNote('Simulated payment confirmed. Receipt #'+result.id+' · LKR '+result.amountLkr)
+        setHistory(rows=>rows.map(b=>b.id===bookingId?{...b,status:'CONFIRMED'}:b))
+        try { sessionStorage.removeItem(name) } catch {}
+        update(n=>n+1)
+      } else if(response.status===409 || response.status===404){
+        setPaymentNote('Reservation unavailable or already paid. Check your booking and payment history.')
+        update(n=>n+1)
+      } else {
+        setPaymentNote('Payment not confirmed. Try Mock Pay again to reuse the same request.')
+      }
+    } catch {
+      setPaymentNote('Response lost. Retry Mock Pay with the same request or refresh to check history.')
+    } finally { setPaying(null) }
   }
 
   async function book(){
@@ -96,8 +150,8 @@ function App(){
   return <main>
     <header><b>TicketFlow<span>.</span></b><small>SRI LANKA &nbsp; / &nbsp; DEMO</small></header>
     <h1>Campus events</h1>
-    <p>All times in Sri Lanka · Sample listings · No payment required</p>
-    <Account user={user} change={identity} busy={busy}/>
+    <p>All times in Sri Lanka · Simulated payments only · No real money or card details</p>
+    <Account user={user} change={identity} busy={busy||paying!==null}/>
     <div className="grid">
       <section aria-label="Events">
         {events.map(e=><button key={e.id} className="event" disabled={busy}
@@ -118,19 +172,32 @@ function App(){
             onClick={()=>{select(s.label);report('');setReceipt(null)}}>{s.label}</button>)}
         </div>
         <p>Crossed out seats are booked.</p>
-        <button className="confirm" disabled={busy||!selected||!user} onClick={book}>
-          {busy?'Please wait…':!user?'Sign in to book':selected?'Confirm '+selected+' · LKR '+current.priceLkr:'Select a seat'}
+        <button className="confirm" disabled={busy||paying!==null||!selected||!user} onClick={book}>
+          {busy?'Please wait…':!user?'Sign in to book':selected?'Reserve Seat '+selected+' · LKR '+current.priceLkr:'Select a seat'}
         </button>
         <div role="status">
-          {receipt && <div className="receipt">Booking #{receipt.id} confirmed<br/>{receipt.title} · Seat {receipt.seatLabel}</div>}
+          {receipt && <div className="receipt">Reservation #{receipt.id} · Pending mock payment<br/>{receipt.title} · Seat {receipt.seatLabel} · LKR {receipt.priceLkr}<br/>Use Mock Pay under My Bookings.</div>}
           {message && <p className="alert">{message}</p>}
         </div>
       </section>
     </div>
     {user && <section className="account">
-      <h2>My bookings</h2>
+      <h2>My Bookings</h2>
+      <div role="status">{paymentNote && <p className="receipt">{paymentNote}</p>}</div>
       {historyError ? <p>{historyError}</p> : history.length===0 ? <p>No bookings yet.</p> :
-        history.map(b=><p key={b.id}>#{b.id} · {events.find(e=>e.id===b.eventId)?.title || 'Event '+b.eventId} · Seat {b.seatLabel}</p>)}
+        history.map(b=><div className="booking" key={b.id}>
+          <div>#{b.id} · {events.find(e=>e.id===b.eventId)?.title || 'Event '+b.eventId} · Seat {b.seatLabel}
+            <small>{b.priceLkr==null?'Confirmed · Legacy booking':b.status==='PENDING'?'Pending mock payment':'Confirmed'}</small>
+          </div>
+          {b.status==='PENDING' && b.priceLkr!=null &&
+            <button className="primary" disabled={busy||paying!==null} onClick={()=>pay(b.id)}>
+              {paying===b.id?'Processing…':'Mock Pay · LKR '+b.priceLkr}
+            </button>}
+        </div>)}
+      <h2 className="payments">Payment history</h2>
+      <small>Simulated receipts only</small>
+      {!historyError && (payments.length===0 ? <p>No simulated payments yet.</p> :
+        payments.map(p=><p key={p.id}>Receipt #{p.id} · Booking #{p.bookingId} · LKR {p.amountLkr} · {date.format(new Date(p.paidAt))}</p>))}
     </section>}
   </main>
 }

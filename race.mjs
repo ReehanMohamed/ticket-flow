@@ -8,6 +8,13 @@ const post=(path,data,headers={})=>fetch(base+path,{
 })
 const read=(path,headers)=>fetch(base+path,{headers})
 const tokenHeaders=t=>({Authorization:'Bearer '+t})
+const pay=(bookingId,key,headers={},extra={})=>post('payments',{bookingId,...extra},
+  {...headers,...(key===undefined?{}:{'Idempotency-Key':key})})
+async function mine(path,headers){
+  const result=await read(path+'/me',headers)
+  assert.equal(result.status,200)
+  return result.json()
+}
 const invalidate=headers=>fetch(base+'admin/cache/events',{
   method:'DELETE',headers:{'X-TicketFlow':'ticketflow',...headers}
 })
@@ -122,6 +129,40 @@ await sleep(1200)
 assert.ok(retry(await book(id,'A1'))<remaining)
 assert.equal((await book(id,'A1',bearer)).status,409)
 console.log('PASS concurrent booking limit, decreasing Retry-After and account isolation')
+
+const firstWon=attempts[0].status===201
+const [owner,other]=firstWon?[cookie,bearer]:[bearer,cookie]
+const key=crypto.randomUUID()
+assert.equal(winner.status,'PENDING')
+assert.equal(winner.priceLkr,initial[0].priceLkr)
+assert.equal((await pay(winner.id,key)).status,401)
+assert.equal((await get('payments/me')).status,401)
+assert.equal((await pay(winner.id,key,other)).status,404)
+for(const bad of [undefined,'bad-key','1-2-3-4-5']){
+  assert.equal((await pay(winner.id,bad,owner)).status,400)
+}
+for(const extra of [{amountLkr:1},{amount:-1},{priceLkr:0},{accountId:1},{bookingId:1.7},{bookingId:'1'}]){
+  assert.equal((await pay(winner.id,key,owner,extra)).status,400)
+}
+assert.deepEqual(await mine('payments',owner),[])
+const responses=await Promise.all(Array.from({length:10},()=>pay(winner.id,key,owner)))
+assert.equal(responses.filter(r=>r.status===201).length,1)
+assert.equal(responses.filter(r=>r.status===200).length,9)
+const receipts=await Promise.all(responses.map(r=>{
+  assert.equal(r.headers.get('Idempotency-Replayed'),String(r.status===200))
+  return r.json()
+}))
+const original=receipts[0]
+for(const receipt of receipts) assert.deepEqual(receipt,original)
+assert.ok(original.id>0 && Date.parse(original.paidAt)>0)
+assert.equal(original.bookingId,winner.id)
+assert.equal(original.amountLkr,winner.priceLkr)
+assert.equal((await pay(winner.id,crypto.randomUUID(),owner)).status,409)
+assert.deepEqual(await mine('payments',owner),[original])
+assert.deepEqual(await mine('payments',other),[])
+assert.equal((await mine('bookings',owner))[0].status,'CONFIRMED')
+console.log('PASS payment race 1 x 201, 9 x 200, identical receipts and replay headers')
+console.log('PASS 400 invalid keys/amounts, 401/404 ownership, 409 paid booking and isolated history')
 assert.equal((await post('auth/logout',{},cookie)).status,204)
 assert.equal((await read('auth/me',cookie)).status,401)
 assert.equal((await post('auth/logout',{refreshToken:tokens.refreshToken},bearer)).status,204)
@@ -154,6 +195,57 @@ const logins=await Promise.all(['session','jwt','session','jwt'].map((mode,i)=>
 assert.equal(logins.filter(r=>r.status===200).length,1)
 for(const r of logins) if(r.status!==200) retry(r)
 console.log('PASS shared login IP limit, concurrent modes and Retry-After')
+
+const granted=logins.find(r=>r.status===200)
+const secondLogin=await granted.json()
+const customer=secondLogin.mode==='jwt'?tokenHeaders(secondLogin.accessToken):
+  {Cookie:granted.headers.get('set-cookie').split(';')[0]}
+async function reserve(label){
+  const response=await book(id,label,customer)
+  assert.equal(response.status,201)
+  return response.json()
+}
+const snapshot=await reserve('A3')
+const another=await reserve('A4')
+const retryBooking=await reserve('A5')
+assert.equal(snapshot.priceLkr,initial[0].priceLkr)
+console.log('READY for snapshot change')
+let legacy
+for(let i=0;i<90;i++){
+  legacy=(await mine('bookings',customer)).find(b=>b.priceLkr===null)
+  if(legacy) break
+  await sleep(1000)
+}
+assert.equal(legacy?.status,'CONFIRMED')
+assert.equal((await pay(legacy.id,crypto.randomUUID(),customer)).status,409)
+assert.equal((await invalidate(admin)).status,204)
+const changed=await catalog('MISS')
+assert.equal(changed[0].priceLkr,snapshot.priceLkr+100)
+const different=await Promise.all([crypto.randomUUID(),crypto.randomUUID()].map(k=>pay(snapshot.id,k,customer)))
+assert.deepEqual(different.map(r=>r.status).sort(),[201,409])
+const saved=await different.find(r=>r.status===201).json()
+assert.equal(saved.amountLkr,snapshot.priceLkr)
+console.log('PASS legacy confirmed with no charge, price snapshot and different-key race 201/409')
+
+const shared=crypto.randomUUID()
+const competing=await Promise.all([another,retryBooking].map(b=>pay(b.id,shared,customer)))
+assert.deepEqual(competing.map(r=>r.status).sort(),[201,409])
+const unpaid=competing[0].status===409?another:retryBooking
+assert.equal((await pay(unpaid.id,shared,customer)).status,409)
+// Discard the response without reading the receipt. A retry must recover it.
+const recoverKey=firstWon?key:crypto.randomUUID()
+const lost=await pay(unpaid.id,recoverKey,customer)
+assert.equal(lost.status,201)
+await lost.body.cancel()
+const recovered=await pay(unpaid.id,recoverKey,customer)
+assert.equal(recovered.status,200)
+assert.equal(recovered.headers.get('Idempotency-Replayed'),'true')
+const recoveredReceipt=await recovered.json()
+assert.equal(recoveredReceipt.bookingId,unpaid.id)
+assert.deepEqual((await mine('payments',customer)).filter(p=>p.bookingId===unpaid.id),[recoveredReceipt])
+assert.equal((await mine('payments',admin)).length,firstWon?1:0)
+assert.equal((await mine('payments',customer)).length,firstWon?3:4)
+console.log('PASS same key with different bookings 201/409, lost response recovery and history isolation')
 console.log('READY for Redis outage')
 let fallback
 for(let i=0;i<60;i++){
@@ -163,7 +255,11 @@ for(let i=0;i<60;i++){
 }
 assert.equal(fallback.status,200)
 assert.equal(fallback.headers.get('x-cache'),'BYPASS')
-assert.deepEqual(await fallback.json(),rows)
+assert.deepEqual(await fallback.json(),changed)
+const offline=await pay(unpaid.id,recoverKey,customer)
+assert.equal(offline.status,200)
+assert.deepEqual(await offline.json(),recoveredReceipt)
+console.log('PASS durable receipt replay with Redis stopped')
 assert.equal((await post('auth/login',u)).status,503)
 assert.equal((await book(id,'A2',admin)).status,503)
 assert.equal((await book(id,'A2',{})).status,401)

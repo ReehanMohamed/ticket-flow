@@ -1,4 +1,67 @@
-# TicketFlow · Phase 4
+# TicketFlow · Phase 5
+
+## Simulated payments
+
+No funds move, no payment provider is contacted and no card data is requested.
+Use the existing Compose setup and run `docker compose up -d --build` from
+the repository root. Keep the existing environment and PostgreSQL volume.
+
+1. Sign in with a session or JWT. Choose an available seat and click **Reserve Seat**.
+2. The reservation immediately takes the seat. It remains pending until paid.
+   Unpaid reservations do not expire automatically.
+3. In **My Bookings**, check the saved LKR price and click **Mock Pay**.
+   A confirmed booking and a simulated receipt appear in **Payment history**.
+4. If a response is lost, retry in the same tab. The client stores a
+   `crypto.randomUUID()` key in session storage per account and booking before
+   sending. It keeps that key on network failure and clears it after confirmation.
+   After a reload, sign in again if needed and check history before retrying.
+   A different tab may have a different key. PostgreSQL still prevents a second payment.
+
+### Payment contract
+
+Both routes require a verified session or JWT. Send the standard
+`X-TicketFlow: ticketflow` header on POST, plus `Content-Type: application/json`
+and `Idempotency-Key: <UUID>`. Send only `{"bookingId":42}` using your own
+reservation ID. The server derives the account and amount. The receipt fields
+are `id`, `bookingId`, `amountLkr` and `paidAt` (UTC).
+
+| POST /api/v1/payments | HTTP | Idempotency-Replayed |
+|---|---:|---|
+| First success | 201 | false |
+| Same account, UUID and booking | 200, original receipt | true |
+| Missing or malformed key, invalid booking ID or extra field such as amount | 400 | — |
+| Unauthenticated | 401 | — |
+| Missing or another account's booking | 404 | — |
+| Reused key for another booking, different key for a paid booking or legacy booking | 409 | — |
+
+`GET /api/v1/payments/me` returns only the signed-in account's receipts,
+newest ID first. Booking responses keep the existing fields and add `priceLkr`
+and `status` (`PENDING` or `CONFIRMED`).
+
+### Data integrity and retries
+
+The additive schema keeps existing booking prices null. Those bookings remain
+confirmed without a payment row. New bookings copy the PostgreSQL event price
+in the same INSERT that reserves the seat, independent of cached catalog data.
+Later event price changes do not affect that amount.
+
+The payment service locks the owned booking with `SELECT ... FOR UPDATE` in
+one transaction. The receipt is also the durable idempotency record. The unique
+booking constraint allows one receipt per reservation. The unique account and
+UUID pair scopes each key to one user. The booking ID is the full fingerprint.
+If `INSERT ... ON CONFLICT DO NOTHING RETURNING` returns no row, a separate
+query checks the account, UUID and booking ID before replaying the stored receipt.
+A mismatch raises a conflict and rolls back the transaction. Redis is not involved.
+
+### Isolated verification
+
+Run `.\verify.ps1` for the local smoke checks and `.\race.ps1` after
+building the image for the isolated integration tests. The race suite checks
+ten simultaneous same-key payments, conflicting keys and bookings, a discarded
+response, authorization, input validation, owner history and replay while
+Redis is stopped. Only the temporary database receives price changes and a
+legacy fixture. The script checks one receipt after the ten-way race, then
+checks the final four paid reservations against their saved prices and owners.
 
 ## Redis catalog and rate limits
 
@@ -190,7 +253,7 @@ Script fail aana docker compose logs --tail 80 app check pannunga. Credentials s
 
 1. Register click pannunga. Sample email and unique 12+ character demo password use pannunga (max 72 UTF-8 bytes). Real password reuse panna vendam. Public registration always CUSTOMER.
 2. Session mode-la browser HttpOnly cookie send pannum. Server session-la account ID irukkum. Refresh pannina login continue aagum. Idle timeout 30 minutes.
-3. Seat select panni confirm pannunga. My bookings-la booking number check pannunga. Sign out pannunga.
+3. Reserve a seat and use Mock Pay in My Bookings. Check the receipt number and sign out.
 4. Same account JWT mode-la login pannunga. Same history varanum. Access token 5 minutes. Renew token button or automatic 401 retry fresh pair request pannum. Old refresh token reuse panna 401. Refresh token lifetime 8 hours from issue.
 5. Tokens tab memory-la mattum irukkum. Page reload pannina JWT mode-la login thirumba thevai. Ithu UI storage decision. JWT protocol requirement illa. JWT request-la account and role DB-la lookup pannuvom.
 6. Different account test panna separate browser profile use pannunga. Normal tabs cookies share pannum. Booking history owner ID verified login-la irunthu mattum varum.
@@ -211,6 +274,8 @@ Every POST and DELETE needs the X-TicketFlow header with value ticketflow. JSON 
 | POST /auth/refresh | refreshToken | 200 rotated tokens or 401 |
 | POST /auth/logout | {} for session or refreshToken for JWT | 204 |
 | GET /bookings/me | cookie or Bearer | owner history |
+| POST /payments | bookingId and Idempotency-Key | 201, replay 200, 400, 401, 404 or 409 |
+| GET /payments/me | cookie or Bearer | owner receipts or 401 |
 | GET /admin/stats | ADMIN only | 200 or 401/403 |
 
 No default admin. Optional local demo only, register admin@example.invalid first and promote that one test user from PowerShell.
@@ -228,7 +293,7 @@ JWT logout revokes the supplied refresh token. A copied access token remains val
 - Authenticated POST /api/v1/bookings accepts {"eventId":1,"seatLabel":"A1"}. Use a real ID from GET. Seat labels normalize to uppercase. Successful bookings persist, even after restarting.
 - BookingController HTTP request-a Java record-ku map pannum. BookingService input validate panni transaction manage pannum. BookingRepository SQL execute pannum.
 - Event and seat existence separate-a check pannuvom. Availability UI-la kaattura time-kum user confirm pannura time-kum change aagalaam. Athanaala final decision database-la UNIQUE(event_id,seat_label) enforce pannum.
-- INSERT ... ON CONFLICT DO NOTHING RETURNING id new booking create aana ID return pannum. Conflict aana empty result varum. Service 409 return pannum. Idhu duplicate prevention. Retry-ku same success response replay panra idempotency next phase.
+- A duplicate seat reservation returns 409. Idempotent replay applies only to mock payments.
 - 200 list, 201 created, 400 malformed label or invalid ID, 404 missing event or seat, 409 seat already booked.
 
 ## Test without using demo seats

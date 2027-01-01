@@ -19,7 +19,7 @@ public class BookingController {
 
     public record Request(Long eventId, String seatLabel) {}
     public record Seat(String label, boolean available) {}
-    public record Booking(long id, long eventId, String seatLabel) {}
+    public record Booking(long id, long eventId, String seatLabel, Integer priceLkr, String status) {}
 
     @GetMapping("/events/{id}/seats")
     public List<Seat> seats(@PathVariable("id") long id) {

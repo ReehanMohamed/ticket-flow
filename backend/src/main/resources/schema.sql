@@ -29,6 +29,18 @@ CREATE TABLE IF NOT EXISTS accounts (
 -- Legacy rows stay unassigned. Never assign an old ticket to a new account.
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS account_id bigint REFERENCES accounts(id);
 CREATE INDEX IF NOT EXISTS bookings_owner_idx ON bookings(account_id, id DESC);
+-- A null price denotes a pre-payment booking. Never infer a historical amount.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS price_lkr integer CHECK (price_lkr >= 0);
+CREATE TABLE IF NOT EXISTS mock_payments (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    booking_id bigint NOT NULL UNIQUE REFERENCES bookings(id),
+    account_id bigint NOT NULL REFERENCES accounts(id),
+    request_key uuid NOT NULL,
+    amount_lkr integer NOT NULL CHECK (amount_lkr >= 0),
+    paid_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (account_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS mock_payments_owner_idx ON mock_payments(account_id, id DESC);
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     token_hash text PRIMARY KEY,
     account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

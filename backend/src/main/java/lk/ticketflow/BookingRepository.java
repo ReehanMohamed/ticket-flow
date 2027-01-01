@@ -35,17 +35,25 @@ public class BookingRepository {
     }
 
     public List<Booking> mine(long owner) {
-        return db.query("SELECT id,event_id,seat_label FROM bookings WHERE account_id=? ORDER BY id DESC",
-            (rs,i)->new Booking(rs.getLong(1),rs.getLong(2),rs.getString(3)),owner);
+        return db.query("""
+            SELECT b.id,b.event_id,b.seat_label,b.price_lkr,
+                   CASE WHEN b.price_lkr IS NULL OR p.id IS NOT NULL
+                        THEN 'CONFIRMED' ELSE 'PENDING' END AS status
+            FROM bookings b LEFT JOIN mock_payments p ON p.booking_id=b.id
+            WHERE b.account_id=? ORDER BY b.id DESC
+            """, (rs,i)->new Booking(rs.getLong(1),rs.getLong(2),rs.getString(3),
+                rs.getObject(4,Integer.class),rs.getString(5)),owner);
     }
 
     public Optional<Booking> claim(long id, String label, long owner) {
         // The unique index arbitrates simultaneous attempts, even across app replicas.
         return db.query("""
-            INSERT INTO bookings(event_id, seat_label, account_id) VALUES (?, ?, ?)
+            INSERT INTO bookings(event_id, seat_label, account_id, price_lkr)
+            SELECT id, ?, ?, price_lkr FROM events WHERE id=?
             ON CONFLICT (event_id, seat_label) DO NOTHING
-            RETURNING id
-            """, (rs, i) -> new Booking(rs.getLong("id"), id, label), id, label, owner)
+            RETURNING id, price_lkr
+            """, (rs, i) -> new Booking(rs.getLong("id"), id, label,
+                rs.getInt("price_lkr"), "PENDING"), label, owner, id)
             .stream().findFirst();
     }
 }
