@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import './style.css'
 import {Account} from './Account.jsx'
+import {Analytics} from './Analytics.jsx'
 import {api,post,remember,requestNotice} from './auth.js'
 
 const date = new Intl.DateTimeFormat('en-GB',{
@@ -189,6 +190,7 @@ function App(){
     <h1>Campus events</h1>
     <p>All times in Sri Lanka · Simulated payments only · No real money or card details</p>
     <Account user={user} change={identity} busy={busy||paying!==null}/>
+    {user?.role==='ADMIN' && <Analytics key={user.id}/>}
     <div className="grid">
       <section aria-label="Events">
         {events.map(e=><button key={e.id} className="event" disabled={busy}

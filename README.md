@@ -1,4 +1,106 @@
-# TicketFlow · Phase 6
+# TicketFlow · Phase 7
+
+## Kafka event analytics
+
+Keep the existing environment files and volumes. For a fresh checkout, follow
+the database and RabbitMQ setup below first. Start from the project root.
+
+~~~powershell
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\race.ps1
+~~~
+
+Sign in to [TicketFlow](http://127.0.0.1:8081) as an existing **ADMIN** using
+a session or JWT. The dashboard polls `GET /api/v1/admin/analytics` every five
+seconds. Customers do not see the dashboard. The server verifies the current
+role on every request and returns 401 for an anonymous caller or 403 for a
+customer. See the optional local administrator setup in the API section below.
+
+The response includes `bookings`, `payments`, `tickets`, `revenueLkr`,
+`pending`, `updatedAt` and `events`. The events array ranks all events by
+booking count, breaking ties by event ID. Two aggregate SQL queries use one
+consistent snapshot for totals, the ranking and the pending count. The timestamp
+records when the dashboard snapshot was read. Pending counts unpublished
+outbox entries and entries still missing a fact, counting each entry once.
+
+### What flows through Kafka
+
+| Kind | Committed source | Contribution to mock revenue |
+|---|---|---:|
+| `booking.created` | A new seat reservation | 0 |
+| `payment.completed` | A new successful mock payment | Saved payment amount |
+| `ticket.issued` | The first stored ticket PDF | 0 |
+
+The **transactional outbox** stores each milestone in PostgreSQL in the
+transaction that creates it. Payment retries and duplicate PDF deliveries
+produce no extra milestones. Startup backfills existing bookings, payments
+and stored PDFs with conflict-safe inserts. This does not generate new
+receipts, tickets or mail. Analytics are eventually consistent.
+
+The **producer** polls once per second. It locks up to 50 committed rows with
+`FOR UPDATE SKIP LOCKED`, sends through KafkaTemplate and waits for broker
+acknowledgement before marking rows published. Producer idempotence and
+`acks=all` are enabled. Blocking for metadata or buffer space is bounded at
+three seconds and the delivery timeout is eight seconds. A failed batch rolls
+back for retry. A second scheduler thread keeps RabbitMQ work independent.
+
+The **broker** is a single Apache Kafka 4.1.2 node using KRaft, with no
+ZooKeeper. It has a 256–512 MiB JVM heap and an internal listener on
+`kafka:9092`. No Kafka host port is published. The development volume
+`kafkadata` retains the log and group positions. Replication factor one
+does not provide failover if the broker or its storage is lost.
+
+The **topic** `ticketflow.activity.v1` is a named stream with three
+**partitions**. Each partition is an ordered log. A booking ID string is the
+message key so all milestones for that booking use the same partition.
+The JSON value contains only `bookingId`, `kind`, `eventId` and `amountLkr`.
+No customer identity or authentication data is sent.
+
+The **consumer** uses `@KafkaListener` in **consumer group**
+`ticketflow-analytics-v1`. Group members share partition assignments. An
+**offset** is a position within a partition. Each record is processed in
+a PostgreSQL transaction before the listener container commits its offset.
+Auto-commit is off. A group without a saved position starts at the earliest
+retained record. Transient processing failures retry with a one-second delay.
+**Consumer lag** is the gap between the end of a partition and the group's
+committed position. It differs from the dashboard pending count because
+unpublished rows have not reached Kafka and duplicate records can share a fact.
+
+**Replay** delivers old activity again. The **idempotent consumer** upserts
+one fact per booking ID and kind and records the partition and offset. It
+reads the actual event and successful payment amount from PostgreSQL. A
+repeated payment event advances its delivery position without adding revenue.
+
+| Kafka | RabbitMQ |
+|---|---|
+| Stores an activity log for analytics and replay | Delivers PDF and email work to a ticket worker |
+| Retained records can be read by independent groups | Successful acknowledgement removes a queue delivery |
+| Group offsets track progress | Failed ticket jobs retry and then go to the dead-letter queue |
+
+### Inspect and verify
+
+~~~powershell
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic ticketflow.activity.v1
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group ticketflow-analytics-v1
+~~~
+
+The default race script runs two disposable stacks in sequence. Use
+`-AnalyticsOnly` or `-RegressionOnly` to run one suite. The analytics test
+pauses only its own Kafka broker, creates three reservations and mock payments,
+and waits for all three RabbitMQ PDFs. It resumes Kafka, verifies nine facts
+and republishes those nine outbox entries in the isolated database. The test
+checks that all offsets advance while counts and revenue remain unchanged.
+No development consumer offsets or volumes are reset.
+
+The isolated Phase 7 run produced three bookings, three successful payments
+and three PDF tickets while Kafka was paused. All nine entries were pending.
+After recovery the dashboard reported LKR 2,000 in simulated revenue. A second
+publication advanced all nine offsets and left nine facts and LKR 2,000.
+Anonymous, customer and admin requests returned 401, 403 and 200 respectively.
+The revenue figure depends on the test event prices.
 
 ## Asynchronous demo tickets
 

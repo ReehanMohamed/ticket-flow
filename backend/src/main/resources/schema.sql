@@ -51,6 +51,33 @@ CREATE TABLE IF NOT EXISTS ticket_outbox (
 );
 CREATE INDEX IF NOT EXISTS ticket_outbox_pending_idx
     ON ticket_outbox(created_at, payment_id) WHERE published_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS analytics_outbox (
+    booking_id bigint NOT NULL REFERENCES bookings(id),
+    kind text NOT NULL CHECK (kind IN ('booking.created','payment.completed','ticket.issued')),
+    published_at timestamptz,
+    PRIMARY KEY (booking_id,kind)
+);
+CREATE INDEX IF NOT EXISTS analytics_pending_idx ON analytics_outbox(booking_id,kind)
+    WHERE published_at IS NULL;
+CREATE TABLE IF NOT EXISTS analytics_facts (
+    booking_id bigint NOT NULL,
+    kind text NOT NULL,
+    event_id bigint NOT NULL REFERENCES events(id),
+    amount_lkr integer NOT NULL CHECK (amount_lkr >= 0),
+    partition_no integer NOT NULL,
+    kafka_offset bigint NOT NULL,
+    PRIMARY KEY (booking_id,kind),
+    FOREIGN KEY (booking_id,kind) REFERENCES analytics_outbox(booking_id,kind)
+);
+
+-- Import only milestones that already happened. Preserve previous delivery markers.
+INSERT INTO analytics_outbox(booking_id,kind)
+SELECT id,'booking.created' FROM bookings
+UNION ALL SELECT booking_id,'payment.completed' FROM mock_payments
+UNION ALL SELECT p.booking_id,'ticket.issued'
+    FROM ticket_outbox t JOIN mock_payments p ON p.id=t.payment_id WHERE t.ticket_pdf IS NOT NULL
+ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     token_hash text PRIMARY KEY,
     account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

@@ -1,4 +1,9 @@
+param([switch]$AnalyticsOnly, [switch]$RegressionOnly)
 $ErrorActionPreference = "Stop"
+if (!$AnalyticsOnly -and !$RegressionOnly) {
+    # Run the exact nine-fact scenario on an empty stack before the four-payment regression suite.
+    & $PSCommandPath -AnalyticsOnly
+}
 $project = "tfrace" + [guid]::NewGuid().ToString("N")
 $opts = @("compose","-p",$project,"-f","compose.test.yaml")
 Push-Location $PSScriptRoot
@@ -20,9 +25,63 @@ function Wait-TicketFlowCheck([string]$marker) {
     throw "HTTP test stopped before $marker"
 }
 $check = $null
+$paused = $false
+function Invoke-AnalyticsSql([string]$sql) {
+    $result = $sql | docker @opts exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U demo -d test
+    if ($LASTEXITCODE -ne 0) { throw 'Isolated analytics query failed' }
+    return "$result".Trim()
+}
 try {
     docker @opts up -d app
     if ($LASTEXITCODE -ne 0) { throw "Test startup failed. Build ticketflow-app first." }
+    if ($AnalyticsOnly) {
+        $check = docker @opts run -d --no-deps check node /race.mjs analytics
+        if ($LASTEXITCODE -ne 0) { throw 'Analytics client failed to start' }
+        Wait-TicketFlowCheck 'READY for Kafka pause'
+        docker @opts pause kafka
+        if ($LASTEXITCODE -ne 0) { throw 'Test Kafka pause failed' }
+        $paused = $true
+        $null = Invoke-AnalyticsSql "UPDATE accounts SET role='ADMIN' WHERE email='analytics@example.invalid';"
+        Wait-TicketFlowCheck 'READY for Kafka recovery'
+        $pendingCount = Invoke-AnalyticsSql 'SELECT count(*) FROM analytics_outbox WHERE published_at IS NULL;'
+        if ($pendingCount -ne '9') { throw "Expected nine unpublished events, got $pendingCount" }
+        docker @opts unpause kafka
+        if ($LASTEXITCODE -ne 0) { throw 'Test Kafka recovery failed' }
+        $paused = $false
+        Wait-TicketFlowCheck 'PASS analytics'
+        if ((docker wait $check) -ne '0') { throw 'Analytics HTTP checks failed' }
+        $verifyFacts = @'
+SELECT count(*),
+       count(*) FILTER (WHERE kind='booking.created'),
+       count(*) FILTER (WHERE kind='payment.completed'),
+       count(*) FILTER (WHERE kind='ticket.issued'),
+       sum(amount_lkr)=(SELECT sum(amount_lkr) FROM mock_payments),
+       count(DISTINCT booking_id)=3 AND bool_and(partition_no BETWEEN 0 AND 2 AND kafka_offset>=0)
+FROM analytics_facts;
+'@
+        $before = Invoke-AnalyticsSql $verifyFacts
+        if ($before -ne '9|3|3|3|t|t') { throw "Unexpected facts $before" }
+        # Save the test positions, then republish through the real outbox without resetting offsets.
+        $null = Invoke-AnalyticsSql @'
+BEGIN;
+CREATE TABLE race_positions AS SELECT * FROM analytics_facts;
+UPDATE analytics_outbox SET published_at=NULL;
+COMMIT;
+'@
+        $deadline = (Get-Date).AddMinutes(2)
+        do {
+            Start-Sleep -Seconds 1
+            $advanced = Invoke-AnalyticsSql @'
+SELECT count(*) FROM race_positions r JOIN analytics_facts f USING(booking_id,kind)
+WHERE f.partition_no=r.partition_no AND f.kafka_offset>r.kafka_offset AND f.amount_lkr=r.amount_lkr;
+'@
+        } while ($advanced -ne '9' -and (Get-Date) -lt $deadline)
+        if ($advanced -ne '9' -or (Invoke-AnalyticsSql $verifyFacts) -ne $before) {
+            throw "Replay failed, advanced offsets $advanced"
+        }
+        Write-Host 'PASS - replay advanced all nine offsets, facts 3/3/3 and revenue unchanged'
+        return
+    }
     docker @opts up -d --no-deps check
     if ($LASTEXITCODE -ne 0) { throw "HTTP test startup failed" }
     $check = docker @opts ps -aq check
@@ -73,7 +132,9 @@ COMMIT;
     if ($LASTEXITCODE -ne 0 -or "$completed".Trim() -ne '4') { throw 'Expected four unique completed tickets' }
     Write-Host 'PASS - four unique tickets published, generated and mailed'
 } finally {
+    if ($paused) { docker @opts unpause kafka }
     if ($check) { docker logs $check }
+    if ($AnalyticsOnly -and $check) { docker rm -f $check | Out-Null }
     docker @opts down
     $env:RACE_DB_PASSWORD = $previousPassword
     $env:RACE_MQ_PASSWORD = $previousMqPassword

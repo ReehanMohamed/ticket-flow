@@ -73,14 +73,79 @@ function retry(response){
   assert.ok(Number.isInteger(seconds) && seconds>0 && seconds<=60)
   return seconds
 }
+async function analyticsRace(){
+  const path='admin/analytics'
+  const user={email:'analytics@example.invalid',password:crypto.randomUUID()}
+  assert.equal((await get(path)).status,401)
+  assert.equal((await post('auth/register',user)).status,201)
+  const session=await post('auth/login?mode=session',user)
+  assert.equal(session.status,200)
+  const cookie={Cookie:session.headers.get('set-cookie').split(';')[0]}
+  const login=await post('auth/login?mode=jwt',user)
+  assert.equal(login.status,200)
+  const jwt=tokenHeaders((await login.json()).accessToken)
+  for(const auth of [cookie,jwt]) assert.equal((await read(path,auth)).status,403)
+  console.log('READY for Kafka pause')
+  await eventually('admin promotion',async()=> (await read(path,cookie)).status===200)
+  async function dashboard(auth=jwt){
+    const r=await read(path,auth)
+    assert.equal(r.status,200)
+    return r.json()
+  }
+  assert.equal((await dashboard()).bookings,0)
+  const [a,b]=await (await get('events')).json()
+  let revenue=0
+  for(const [event,seatLabel] of [[a,'A1'],[b,'A1'],[b,'A2']]){
+    const booking=await post('bookings',{eventId:event.id,seatLabel},cookie)
+    assert.equal(booking.status,201)
+    const bookingId=(await booking.json()).id
+    const key=crypto.randomUUID()
+    const payment=await pay(bookingId,key,jwt)
+    assert.equal(payment.status,201)
+    const receipt=await payment.json()
+    assert.equal(receipt.amountLkr,event.priceLkr)
+    revenue+=receipt.amountLkr
+    assert.equal((await pay(bookingId,key,cookie)).status,200)
+    await pdf(receipt.id,jwt)
+  }
+  const pending=await dashboard()
+  assert.equal(pending.pending,9)
+  assert.equal(pending.revenueLkr,0)
+  console.log('PASS Kafka offline, 3 bookings, 3 payments, 3 RabbitMQ PDFs and 9 pending events')
+  console.log('READY for Kafka recovery')
+  const stats=await eventually('nine consumed facts',async()=>{
+    const data=await dashboard()
+    return data.pending===0 && data
+  })
+  assert.deepEqual([stats.bookings,stats.payments,stats.tickets,stats.revenueLkr],[3,3,3,revenue])
+  assert.deepEqual(stats.events.map(e=>[e.eventId,e.bookings,e.payments,e.tickets,e.revenueLkr]),
+    [[b.id,2,2,2,b.priceLkr*2],[a.id,1,1,1,a.priceLkr]])
+  assert.ok(Date.parse(stats.updatedAt)>0)
+  console.log('PASS analytics 401/403/200, session and JWT, popularity and revenue LKR '+revenue)
+}
+
 let initial
-for(let i=0;i<60;i++){
+for(let i=0;i<150;i++){
   try {
     const r=await get('auth/me')
     if(r.status===401) break
   } catch {}
   await sleep(1500)
 }
+// Wait for the app's Redis connection too, before exercising the fixed-window limits.
+await eventually('Redis-backed catalog',async()=>{
+  const r=await get('events').catch(error=>{
+    if(error.name==='TimeoutError') return null
+    throw error
+  })
+  if(!r) return false
+  return r.status===200 && ['MISS','HIT'].includes(r.headers.get('x-cache'))
+})
+if(process.argv[2]==='analytics'){
+  await analyticsRace()
+  process.exit(0)
+}
+await sleep(3200) // Expire the readiness probe's entry in the isolated cache.
 initial=await catalog('MISS')
 assert.deepEqual(await catalog('HIT'),initial)
 await sleep(3200)
@@ -112,6 +177,22 @@ assert.equal((await read('admin/stats',cookie)).status,403)
 assert.equal((await invalidate(cookie)).status,403)
 const signed=await post('auth/login?mode=jwt',v)
 assert.equal(signed.status,200)
+// Keep the entire login burst in the same 60-second window, before DB checks.
+const login=await post('auth/login?mode=jwt',u)
+assert.equal(login.status,200)
+const admin=tokenHeaders((await login.json()).accessToken)
+// Four earlier login attempts from this client. Exactly one slot remains.
+const logins=await Promise.all(['session','jwt','session','jwt'].map((mode,i)=>
+  post('auth/login?mode='+mode,v,{'X-Forwarded-For':'192.0.2.'+(i+1)})))
+assert.equal(logins.filter(r=>r.status===200).length,1)
+for(const r of logins) if(r.status!==200) retry(r)
+console.log('PASS shared login IP limit, concurrent modes and Retry-After')
+
+const granted=logins.find(r=>r.status===200)
+const secondLogin=await granted.json()
+const customer=secondLogin.mode==='jwt'?tokenHeaders(secondLogin.accessToken):
+  {Cookie:granted.headers.get('set-cookie').split(';')[0]}
+
 const initialTokens=await signed.json()
 const claims=JSON.parse(Buffer.from(initialTokens.accessToken.split('.')[1],'base64url'))
 assert.equal(claims.exp-claims.iat,300)
@@ -216,9 +297,6 @@ assert.equal((await rotate(tokens.refreshToken)).status,401)
 console.log('PASS owner isolation, session logout and refresh revocation')
 
 // The host promotes the isolated first test account after checking the database.
-const login=await post('auth/login?mode=jwt',u)
-assert.equal(login.status,200)
-const admin=tokenHeaders((await login.json()).accessToken)
 console.log('READY for promotion')
 let stats
 for(let i=0;i<90;i++){
@@ -235,17 +313,6 @@ await catalog('MISS')
 await catalog('HIT')
 console.log('PASS admin stats and cache invalidation, customer and anonymous denial')
 
-// Four earlier login attempts from this client. Exactly one slot remains.
-const logins=await Promise.all(['session','jwt','session','jwt'].map((mode,i)=>
-  post('auth/login?mode='+mode,v,{'X-Forwarded-For':'192.0.2.'+(i+1)})))
-assert.equal(logins.filter(r=>r.status===200).length,1)
-for(const r of logins) if(r.status!==200) retry(r)
-console.log('PASS shared login IP limit, concurrent modes and Retry-After')
-
-const granted=logins.find(r=>r.status===200)
-const secondLogin=await granted.json()
-const customer=secondLogin.mode==='jwt'?tokenHeaders(secondLogin.accessToken):
-  {Cookie:granted.headers.get('set-cookie').split(';')[0]}
 const originalOwner=firstWon?admin:customer
 const firstFile=await pdf(original.id,originalOwner)
 await eventually('first email',async()=> (await (await mailbox('messages')).json()).total===1)

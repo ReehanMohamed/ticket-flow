@@ -14,7 +14,10 @@ public class PaymentService {
     private final PaymentRepository payments;
     private final TicketRepository tickets;
 
-    public PaymentService(PaymentRepository payments, TicketRepository tickets) {
+    private final AnalyticsRepository analytics;
+
+    public PaymentService(PaymentRepository payments, TicketRepository tickets, AnalyticsRepository analytics) {
+        this.analytics = analytics;
         this.payments = payments;
         this.tickets = tickets;
     }
@@ -29,6 +32,7 @@ public class PaymentService {
         var created = payments.insert(owner, bookingId, key, reservation.priceLkr());
         if (created.isPresent()) {
             tickets.enqueue(created.get().id());
+            analytics.enqueue(bookingId, AnalyticsRepository.PAID);
             return new Result(created.get(), false);
         }
 

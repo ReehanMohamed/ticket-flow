@@ -12,7 +12,10 @@ import lk.ticketflow.BookingController.*;
 public class BookingService {
     private final BookingRepository repository;
 
-    public BookingService(BookingRepository repository) {
+    private final AnalyticsRepository analytics;
+
+    public BookingService(BookingRepository repository, AnalyticsRepository analytics) {
+        this.analytics = analytics;
         this.repository = repository;
     }
 
@@ -43,7 +46,9 @@ public class BookingService {
         long id = request.eventId();
         if (!repository.seatExists(id, label))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found");
-        return repository.claim(id, label, owner)
+        Booking booking = repository.claim(id, label, owner)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Seat already booked"));
+        analytics.enqueue(booking.id(), AnalyticsRepository.BOOKED);
+        return booking;
     }
 }

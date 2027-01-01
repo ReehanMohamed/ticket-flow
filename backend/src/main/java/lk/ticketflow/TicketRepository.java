@@ -47,6 +47,11 @@ public class TicketRepository {
 
     public void savePdf(long id, byte[] pdf) {
         db.update("UPDATE ticket_outbox SET ticket_pdf=? WHERE payment_id=?",pdf,id);
+        db.update("""
+            INSERT INTO analytics_outbox(booking_id,kind)
+            SELECT booking_id,'ticket.issued' FROM mock_payments WHERE id=?
+            ON CONFLICT DO NOTHING
+            """, id);
     }
 
     public void mailed(long id) {
