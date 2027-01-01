@@ -28,8 +28,8 @@ public class BookingController {
 
     @PostMapping("/bookings")
     @ResponseStatus(HttpStatus.CREATED)
-    public Booking reserve(@RequestBody Request request, HttpServletRequest http) {
-        return service.reserve(request,accounts.require(http).id());
+    public Booking reserve(@RequestBody Request request, @RequestAttribute("bookingOwner") long owner) {
+        return service.reserve(request,owner);
     }
 
     @GetMapping("/bookings/me")

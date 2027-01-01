@@ -1,5 +1,5 @@
 import React, {useState} from 'react'
-import {post,remember,mode,logout,renew} from './auth.js'
+import {post,remember,mode,logout,renew,requestNotice} from './auth.js'
 
 export function Account({user,change,busy}){
   const [signup,setSignup]=useState(false)
@@ -22,6 +22,8 @@ export function Account({user,change,busy}){
         setSignup(false)
       }
       const r=await fetch('/api/v1/auth/login?mode='+method,options)
+      const notice=requestNotice(r,'sign-in')
+      if(notice) throw Error((signup?'Account created. ':'')+notice)
       if(!r.ok) throw Error('Sign-in failed. Check email and password.')
       const data=await r.json()
       form.reset()
