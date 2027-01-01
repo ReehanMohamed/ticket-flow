@@ -1,4 +1,22 @@
 services:
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: testworker
+      RABBITMQ_DEFAULT_PASS: ${RACE_MQ_PASSWORD:?Run race.ps1}
+    command: ["sh", "-ec", "rabbitmq-plugins enable --offline rabbitmq_management && exec docker-entrypoint.sh rabbitmq-server"]
+    tmpfs:
+      - /var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 8s
+      retries: 15
+  mailpit:
+    image: axllent/mailpit
+    tmpfs:
+      - /tmp
   redis:
     image: redis:7-alpine
     tmpfs:
@@ -25,17 +43,26 @@ services:
     image: ${RACE_IMAGE:-ticketflow-app:latest}
     pull_policy: never
     environment:
+      RABBITMQ_DEFAULT_USER: testworker
+      RABBITMQ_DEFAULT_PASS: ${RACE_MQ_PASSWORD:?Run race.ps1}
       SPRING_DATA_REDIS_HOST: redis
       TICKETFLOW_CATALOG_TTL: 3s
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/test
       SPRING_DATASOURCE_USERNAME: demo
       SPRING_DATASOURCE_PASSWORD: ${RACE_DB_PASSWORD:?Run race.ps1}
     depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
       redis:
         condition: service_healthy
       db:
         condition: service_healthy
   check:
+    environment:
+      RABBITMQ_DEFAULT_USER: testworker
+      RABBITMQ_DEFAULT_PASS: ${RACE_MQ_PASSWORD:?Run race.ps1}
     image: node:22-alpine
     volumes:
       - ./race.mjs:/race.mjs:ro

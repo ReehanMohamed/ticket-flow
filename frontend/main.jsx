@@ -15,6 +15,43 @@ async function read(path){
 
 const paymentKey=(accountId,bookingId)=>`tf:mock-pay:${accountId}:${bookingId}`
 
+function TicketDownload({paymentId}){
+  const [waiting,setWaiting]=useState(false)
+  const [notice,setNotice]=useState('')
+  const [retry,setRetry]=useState(false)
+  useEffect(()=>{return ()=>controller.abort()},[])
+  const [controller]=useState(()=>new AbortController())
+  async function download(){
+    setWaiting(true)
+    setNotice('')
+    try {
+      const r=await api('payments/'+paymentId+'/ticket',{signal:controller.signal})
+      if(r.status===202) throw Error('Ticket processing. Try again in a few seconds.')
+      if(r.status===401) throw Error('Please sign in again to download your ticket.')
+      if(r.status===404) throw Error('No ticket is available for this receipt.')
+      if(!r.ok || !r.headers.get('content-type')?.includes('application/pdf'))
+        throw Error('Ticket download failed. Please retry.')
+      const url=URL.createObjectURL(await r.blob())
+      const link=document.createElement('a')
+      link.href=url
+      link.download='TicketFlow-'+paymentId+'.pdf'
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(url),30000)
+      setRetry(false)
+      setNotice('PDF download started.')
+    } catch(error) {
+      setRetry(true)
+      setNotice(error instanceof TypeError?'Connection interrupted. Please retry.':error.message)
+    } finally {setWaiting(false)}
+  }
+  return <div className="ticket">
+    <button disabled={waiting} onClick={download}>
+      {waiting?'Checking ticket…':retry?'Retry ticket download':'Download QR Ticket'}
+    </button>
+    <span role="status">{notice}</span>
+  </div>
+}
+
 function App(){
   const [user,setUser]=useState(null)
   const [history,setHistory]=useState([])
@@ -197,7 +234,11 @@ function App(){
       <h2 className="payments">Payment history</h2>
       <small>Simulated receipts only</small>
       {!historyError && (payments.length===0 ? <p>No simulated payments yet.</p> :
-        payments.map(p=><p key={p.id}>Receipt #{p.id} · Booking #{p.bookingId} · LKR {p.amountLkr} · {date.format(new Date(p.paidAt))}</p>))}
+        payments.map(p=><div key={p.id} className="booking">
+          <div>Receipt #{p.id} · Booking #{p.bookingId} · LKR {p.amountLkr}
+            <small>{date.format(new Date(p.paidAt))}</small></div>
+          <TicketDownload paymentId={p.id}/>
+        </div>))}
     </section>}
   </main>
 }

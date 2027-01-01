@@ -8,6 +8,49 @@ const post=(path,data,headers={})=>fetch(base+path,{
 })
 const read=(path,headers)=>fetch(base+path,{headers})
 const tokenHeaders=t=>({Authorization:'Bearer '+t})
+const download=(id,headers)=>read('payments/'+id+'/ticket',headers)
+async function eventually(label,check){
+  for(let i=0;i<120;i++){
+    const result=await check()
+    if(result) return result
+    await sleep(1000)
+  }
+  throw Error('Timeout waiting for '+label)
+}
+async function pdf(id,headers){
+  return eventually('ticket '+id,async()=>{
+    const r=await download(id,headers)
+    if(r.status===202) return false
+    assert.equal(r.status,200)
+    assert.match(r.headers.get('content-type'),/^application\/pdf/)
+    assert.match(r.headers.get('content-disposition'),/^attachment;.*TicketFlow-.*\.pdf/)
+    const file=Buffer.from(await r.arrayBuffer())
+    assert.equal(file.subarray(0,5).toString(),'%PDF-')
+    assert.ok(file.length>1000 && file.subarray(-20).includes('%%EOF'))
+    return file
+  })
+}
+// RabbitMQ management is enabled only inside the isolated network.
+async function broker(path,body){
+  const auth=Buffer.from(process.env.RABBITMQ_DEFAULT_USER+':'+process.env.RABBITMQ_DEFAULT_PASS).toString('base64')
+  const r=await fetch('http://rabbitmq:15672/api/'+path,{
+    method:'POST',headers:{Authorization:'Basic '+auth,'Content-Type':'application/json'},
+    body:JSON.stringify(body)
+  })
+  assert.equal(r.status,200)
+  return r.json()
+}
+async function publish(id){
+  const result=await broker('exchanges/%2F/amq.default/publish',{
+    properties:{delivery_mode:2},routing_key:'tf.ticket',payload:String(id),payload_encoding:'string'
+  })
+  assert.equal(result.routed,true)
+}
+async function mailbox(path){
+  const r=await fetch('http://mailpit:8025/api/v1/'+path)
+  assert.equal(r.status,200)
+  return r
+}
 const pay=(bookingId,key,headers={},extra={})=>post('payments',{bookingId,...extra},
   {...headers,...(key===undefined?{}:{'Idempotency-Key':key})})
 async function mine(path,headers){
@@ -161,6 +204,9 @@ assert.equal((await pay(winner.id,crypto.randomUUID(),owner)).status,409)
 assert.deepEqual(await mine('payments',owner),[original])
 assert.deepEqual(await mine('payments',other),[])
 assert.equal((await mine('bookings',owner))[0].status,'CONFIRMED')
+assert.equal((await download(original.id)).status,401)
+assert.equal((await download(original.id,other)).status,404)
+assert.equal((await download(999999,owner)).status,404)
 console.log('PASS payment race 1 x 201, 9 x 200, identical receipts and replay headers')
 console.log('PASS 400 invalid keys/amounts, 401/404 ownership, 409 paid booking and isolated history')
 assert.equal((await post('auth/logout',{},cookie)).status,204)
@@ -200,6 +246,10 @@ const granted=logins.find(r=>r.status===200)
 const secondLogin=await granted.json()
 const customer=secondLogin.mode==='jwt'?tokenHeaders(secondLogin.accessToken):
   {Cookie:granted.headers.get('set-cookie').split(';')[0]}
+const originalOwner=firstWon?admin:customer
+const firstFile=await pdf(original.id,originalOwner)
+await eventually('first email',async()=> (await (await mailbox('messages')).json()).total===1)
+console.log('PASS ticket ownership, PDF and first Mailpit delivery')
 async function reserve(label){
   const response=await book(id,label,customer)
   assert.equal(response.status,201)
@@ -246,6 +296,47 @@ assert.deepEqual((await mine('payments',customer)).filter(p=>p.bookingId===unpai
 assert.equal((await mine('payments',admin)).length,firstWon?1:0)
 assert.equal((await mine('payments',customer)).length,firstWon?3:4)
 console.log('PASS same key with different bookings 201/409, lost response recovery and history isolation')
+assert.equal((await download(saved.id,customer)).status,202)
+console.log('READY for broker recovery')
+const files=[firstFile]
+for(const p of await mine('payments',customer)){
+  if(p.id!==original.id) files.push(await pdf(p.id,customer))
+}
+assert.equal(files.length,4)
+await eventually('four emails',async()=> (await (await mailbox('messages')).json()).total===4)
+console.log('PASS broker outage 202, recovery and four PDFs')
+// The poison message follows two duplicates on the same single-consumer queue.
+await publish(original.id)
+await publish(original.id)
+const poison='9223372036854775807'
+const started=Date.now()
+await publish(poison)
+const dead=await eventually('dead letter',async()=>{
+  const messages=await broker('queues/%2F/tf.ticket.dead/get',{
+    count:1,ackmode:'ack_requeue_false',encoding:'auto',truncate:100
+  })
+  return messages[0]
+})
+assert.equal(dead.payload,poison)
+assert.equal(dead.properties.headers['x-first-death-reason'],'rejected')
+assert.ok(Date.now()-started>=3000)
+assert.ok((await pdf(original.id,originalOwner)).equals(firstFile))
+const inbox=await (await mailbox('messages')).json()
+assert.equal(inbox.total,4)
+for(const summary of inbox.messages){
+  const path='message/'+summary.ID
+  const mail=await (await mailbox(path)).json()
+  assert.equal(mail.Attachments.length,1)
+  const attachment=mail.Attachments[0]
+  assert.match(attachment.FileName,/^TicketFlow-.*\.pdf$/)
+  const file=Buffer.from(await (await mailbox(path+'/part/'+attachment.PartID)).arrayBuffer())
+  const match=files.findIndex(f=>f.equals(file))
+  assert.ok(match>=0,'Mailpit attachment differs from the downloaded ticket')
+  assert.equal(mail.To[0].Address,firstWon && file.equals(firstFile)?u.email:v.email)
+  files.splice(match,1)
+}
+assert.equal(files.length,0)
+console.log('PASS duplicate deliveries, dead-letter rejection and four matching Mailpit PDF attachments')
 console.log('READY for Redis outage')
 let fallback
 for(let i=0;i<60;i++){

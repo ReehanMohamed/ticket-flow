@@ -41,3 +41,6 @@ strong{display:block;font-size:24px;letter-spacing:-.04em;margin:8px 0 18px}
 .booking small{display:block;margin-top:6px;color:#49605d}
 .payments{margin:24px 0 6px}
 .primary:disabled{opacity:.65}
+.ticket{display:grid;gap:5px;max-width:100%;font-size:14px}
+.ticket button{font-weight:650;color:#116657;border-color:#116657}
+.ticket span:empty{display:none}
