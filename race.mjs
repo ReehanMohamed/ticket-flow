@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import {setTimeout as sleep} from 'node:timers/promises'
-const base='http://app:8080/api/v1/'
+const base='http://nginx/api/v1/'
+const instances=['app-1','app-2','app-3']
+const instance=r=>r.headers.get('x-instance-id')
+const distribution=responses=>[...new Set(responses.map(instance))].sort()
 const get=path=>fetch(base+path,{signal:AbortSignal.timeout(5000)})
 const post=(path,data,headers={})=>fetch(base+path,{
   method:'POST',headers:{'Content-Type':'application/json','X-TicketFlow':'ticketflow',...headers},
-  body:JSON.stringify(data),signal:AbortSignal.timeout(15000)
+  body:JSON.stringify(data),signal:AbortSignal.timeout(55000)
 })
 const read=(path,headers)=>fetch(base+path,{headers})
 const tokenHeaders=t=>({Authorization:'Bearer '+t})
@@ -84,6 +87,18 @@ async function analyticsRace(){
   const login=await post('auth/login?mode=jwt',user)
   assert.equal(login.status,200)
   const jwt=tokenHeaders((await login.json()).accessToken)
+  assert.match(cookie.Cookie,/^TFSESSION=/)
+  for(const headers of [cookie,jwt]){
+    const responses=[]
+    for(let i=0;i<6;i++){
+      const r=await read('auth/me',headers)
+      assert.equal(r.status,200)
+      assert.equal((await r.json()).email,user.email)
+      responses.push(r)
+    }
+    assert.deepEqual(distribution(responses),instances)
+  }
+  console.log('PASS shared session and JWT on all three instances')
   for(const auth of [cookie,jwt]) assert.equal((await read(path,auth)).status,403)
   console.log('READY for Kafka pause')
   await eventually('admin promotion',async()=> (await read(path,cookie)).status===200)
@@ -122,6 +137,17 @@ async function analyticsRace(){
     [[b.id,2,2,2,b.priceLkr*2],[a.id,1,1,1,a.priceLkr]])
   assert.ok(Date.parse(stats.updatedAt)>0)
   console.log('PASS analytics 401/403/200, session and JWT, popularity and revenue LKR '+revenue)
+  await eventually('app2 shutdown',async()=>{
+    const responses=[]
+    for(let i=0;i<6;i++){
+      const r=await read(path,cookie)
+      assert.equal(r.status,200)
+      assert.equal((await r.json()).revenueLkr,revenue)
+      responses.push(r)
+    }
+    return distribution(responses).join(',')==='app-1,app-3'
+  })
+  console.log('PASS failover with shared session on app-1 and app-3')
 }
 
 let initial
@@ -132,14 +158,27 @@ for(let i=0;i<150;i++){
   } catch {}
   await sleep(1500)
 }
-// Wait for the app's Redis connection too, before exercising the fixed-window limits.
+const page=await fetch(new URL('/',base))
+assert.equal(page.status,200)
+const html=await page.text()
+assert.match(html,/id="root"/)
+const asset=html.match(/src="(\/assets\/[^"]+\.js)"/)
+assert.ok(asset)
+const bundle=await fetch(new URL(asset[1],base))
+assert.equal(bundle.status,200)
+assert.match(bundle.headers.get('content-type'),/javascript/)
+assert.ok((await bundle.text()).length>0)
+console.log('PASS NGINX serves the React shell and JS bundle')
+// Warm every replica's lazy Redis connection before exercising the fixed-window limits.
+const ready=new Set()
 await eventually('Redis-backed catalog',async()=>{
   const r=await get('events').catch(error=>{
     if(error.name==='TimeoutError') return null
     throw error
   })
   if(!r) return false
-  return r.status===200 && ['MISS','HIT'].includes(r.headers.get('x-cache'))
+  if(r.status===200 && ['MISS','HIT'].includes(r.headers.get('x-cache'))) ready.add(instance(r))
+  return instances.every(id=>ready.has(id))
 })
 if(process.argv[2]==='analytics'){
   await analyticsRace()
@@ -166,27 +205,31 @@ for(const account of [u,v]){
   assert.equal((await r.json()).role,'CUSTOMER')
 }
 assert.equal((await post('auth/register',u)).status,409)
-assert.equal((await post('auth/login',{...u,password:v.password})).status,401)
-const session=await post('auth/login?mode=session',u)
+// Complete the login window before testing other endpoints on slow Docker hosts.
+const [wrong,session,signed,login]=await Promise.all([
+  post('auth/login',{...u,password:v.password}),
+  post('auth/login?mode=session',u),
+  post('auth/login?mode=jwt',v),
+  post('auth/login?mode=jwt',u)
+])
+assert.equal(wrong.status,401)
 assert.equal(session.status,200)
 assert.ok(/HttpOnly/i.test(session.headers.get('set-cookie')))
 assert.ok(/SameSite=Strict/i.test(session.headers.get('set-cookie')))
 const cookie={Cookie:session.headers.get('set-cookie').split(';')[0]}
-assert.equal((await read('auth/me',cookie)).status,200)
-assert.equal((await read('admin/stats',cookie)).status,403)
-assert.equal((await invalidate(cookie)).status,403)
-const signed=await post('auth/login?mode=jwt',v)
 assert.equal(signed.status,200)
-// Keep the entire login burst in the same 60-second window, before DB checks.
-const login=await post('auth/login?mode=jwt',u)
 assert.equal(login.status,200)
 const admin=tokenHeaders((await login.json()).accessToken)
 // Four earlier login attempts from this client. Exactly one slot remains.
 const logins=await Promise.all(['session','jwt','session','jwt'].map((mode,i)=>
-  post('auth/login?mode='+mode,v,{'X-Forwarded-For':'192.0.2.'+(i+1)})))
+  post('auth/login?mode='+mode,v,{'X-Forwarded-For':'192.0.2.'+(i+1),'X-Real-IP':'192.0.2.'+(i+1)})))
+assert.deepEqual(distribution(logins),instances)
 assert.equal(logins.filter(r=>r.status===200).length,1)
 for(const r of logins) if(r.status!==200) retry(r)
 console.log('PASS shared login IP limit, concurrent modes and Retry-After')
+assert.equal((await read('auth/me',cookie)).status,200)
+assert.equal((await read('admin/stats',cookie)).status,403)
+assert.equal((await invalidate(cookie)).status,403)
 
 const granted=logins.find(r=>r.status===200)
 const secondLogin=await granted.json()
@@ -245,6 +288,7 @@ for(const [index,headers] of [cookie,bearer].entries()){
 }
 // Four invalid requests, one race and one duplicate already used six slots.
 const burst=await Promise.all(Array.from({length:10},()=>book(id,'A1')))
+assert.deepEqual(distribution(burst),instances)
 assert.equal(burst.filter(r=>r.status===409).length,4)
 const blocked=burst.filter(r=>r.status===429)
 assert.equal(blocked.length,6)
@@ -414,7 +458,8 @@ for(let i=0;i<60;i++){
 assert.equal(fallback.status,200)
 assert.equal(fallback.headers.get('x-cache'),'BYPASS')
 assert.deepEqual(await fallback.json(),changed)
-const offline=await pay(unpaid.id,recoverKey,customer)
+// Redis-backed sessions need Redis. The signed customer access token survives refresh revocation.
+const offline=await pay(unpaid.id,recoverKey,bearer)
 assert.equal(offline.status,200)
 assert.deepEqual(await offline.json(),recoveredReceipt)
 console.log('PASS durable receipt replay with Redis stopped')
