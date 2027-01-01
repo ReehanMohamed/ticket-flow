@@ -1,5 +1,20 @@
 name: ticketflow
 services:
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    hostname: rabbitmq
+    env_file: .rabbitmq.env
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 8s
+      retries: 15
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "127.0.0.1:8025:8025"
   redis:
     image: redis:7-alpine
     tmpfs:
@@ -23,6 +38,7 @@ services:
       timeout: 3s
       retries: 30
   app:
+    env_file: .rabbitmq.env
     build: .
     environment:
       SPRING_DATA_REDIS_HOST: redis
@@ -32,9 +48,14 @@ services:
     ports:
       - "127.0.0.1:${APP_PORT:-8081}:8080"
     depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
       redis:
         condition: service_healthy
       db:
         condition: service_healthy
 volumes:
+  rabbitdata:
   pgdata:

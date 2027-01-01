@@ -12,8 +12,12 @@ import lk.ticketflow.PaymentRepository.Receipt;
 public class PaymentService {
     public record Result(Receipt receipt, boolean replayed) {}
     private final PaymentRepository payments;
+    private final TicketRepository tickets;
 
-    public PaymentService(PaymentRepository payments) { this.payments = payments; }
+    public PaymentService(PaymentRepository payments, TicketRepository tickets) {
+        this.payments = payments;
+        this.tickets = tickets;
+    }
 
     @Transactional
     public Result pay(long owner, long bookingId, UUID key) {
@@ -23,7 +27,10 @@ public class PaymentService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Legacy booking already confirmed");
         }
         var created = payments.insert(owner, bookingId, key, reservation.priceLkr());
-        if (created.isPresent()) return new Result(created.get(), false);
+        if (created.isPresent()) {
+            tickets.enqueue(created.get().id());
+            return new Result(created.get(), false);
+        }
 
         // A separate statement sees the committed winner under PostgreSQL READ COMMITTED.
         // Both the account key and the complete fingerprint (booking ID) must match.

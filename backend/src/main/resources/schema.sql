@@ -41,6 +41,16 @@ CREATE TABLE IF NOT EXISTS mock_payments (
     UNIQUE (account_id, request_key)
 );
 CREATE INDEX IF NOT EXISTS mock_payments_owner_idx ON mock_payments(account_id, id DESC);
+CREATE TABLE IF NOT EXISTS ticket_outbox (
+    payment_id bigint PRIMARY KEY REFERENCES mock_payments(id),
+    ticket_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    published_at timestamptz,
+    ticket_pdf bytea,
+    mailed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS ticket_outbox_pending_idx
+    ON ticket_outbox(created_at, payment_id) WHERE published_at IS NULL;
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     token_hash text PRIMARY KEY,
     account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

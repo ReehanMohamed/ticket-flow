@@ -60,7 +60,7 @@ $seats = Invoke-RestMethod "$base/api/v1/events/$($rows[0].id)/seats" -TimeoutSe
 if (@($seats | Where-Object { $_.available }).Count -ne $rows[0].available) {
     throw 'Seat availability differs from the event summary.'
 }
-foreach ($route in 'auth/me','bookings/me','payments/me','admin/stats') {
+foreach ($route in 'auth/me','bookings/me','payments/me','payments/1/ticket','admin/stats') {
     try {
         Invoke-WebRequest "$base/api/v1/$route" -UseBasicParsing -TimeoutSec 5 | Out-Null
         throw "Anonymous access allowed for $route"

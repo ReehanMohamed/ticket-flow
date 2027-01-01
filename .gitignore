@@ -1,4 +1,5 @@
 .env
+.rabbitmq.env
 .git/
 **/node_modules/
 **/target/

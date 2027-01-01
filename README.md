@@ -1,4 +1,87 @@
-# TicketFlow · Phase 5
+# TicketFlow · Phase 6
+
+## Asynchronous demo tickets
+
+Keep the existing `.env`, PostgreSQL volume and Redis service. For a fresh
+checkout, configure the database first as described below. Run these commands
+from the project root in PowerShell. Generate the separate, ignored broker
+environment file once and retain it with the RabbitMQ volume.
+
+~~~powershell
+if (!(Test-Path .rabbitmq.env)) {
+    @('RABBITMQ_DEFAULT_USER=ticketflow',
+      "RABBITMQ_DEFAULT_PASS=$([guid]::NewGuid().ToString('N'))") |
+        Set-Content -Encoding ascii .rabbitmq.env
+}
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\race.ps1
+~~~
+
+Use [TicketFlow](http://127.0.0.1:8081) to sign in, reserve a seat and complete
+a simulated payment. Choose **Download QR Ticket** in payment history. If the
+ticket is pending, wait a few seconds and retry. The client uses the current
+session or JWT to fetch the file. Open [Mailpit](http://127.0.0.1:8025)
+to inspect the captured confirmation and attachment. This local inbox is shared
+across demo accounts. Use fictional addresses only. SMTP stays inside Docker
+on port 1025 with no external relay. RabbitMQ has no published host port.
+
+| GET /api/v1/payments/{id}/ticket | Result |
+|---|---|
+| 200 | Owner's stored PDF attachment |
+| 202 | Ticket processing, with Retry-After in seconds |
+| 401 | Authentication required |
+| 404 | Missing payment, another owner's payment or no ticket event |
+
+Existing payments are preserved without sending retroactive confirmations.
+The ticket contains a random UUID reference. Its QR encodes only that UUID.
+Event times use Asia/Colombo. The amount is the saved mock payment amount.
+The PDF is a demo document and does not authorize real admission.
+
+### From payment to inbox
+
+1. **Transactional outbox.** A new payment and one ticket request commit in the
+   same PostgreSQL transaction. A replay returns the stored receipt without
+   creating another request. Payment processing does not wait for the broker,
+   PDF or SMTP. A partial index covers only unpublished rows.
+2. **Producer.** A scheduled publisher locks the oldest pending row using
+   `FOR UPDATE SKIP LOCKED`. It sends a persistent message containing only
+   the payment ID. Up to 20 independent sends run per poll.
+3. **Message broker, exchange and routing key.** RabbitMQ receives the message.
+   Its default direct exchange routes the key `tf.ticket` to the durable
+   queue with that name. A queue buffers work until a consumer can handle it.
+   The development broker has a stable hostname and a named data volume.
+4. **Acknowledgements.** The publisher sets `published_at` only after a positive
+   correlated broker confirm with no mandatory return. A failure or timeout
+   leaves the row pending for the next poll. A crash after broker acceptance
+   but before the database commit can cause another delivery.
+5. **Idempotent consumer.** The Rabbit listener locks the outbox row and loads
+   the verified payment and booking. It generates a PDFBox ticket with a ZXing
+   QR only if no PDF exists. The PDF transaction commits before a second
+   transaction locks the row, sends its stored attachment to Mailpit and sets
+   `mailed_at`. The listener container acknowledges delivery after successful
+   processing. Already completed steps are skipped on redelivery.
+6. **Retry and dead-letter queue.** Processing runs immediately, then retries
+   after one second and two seconds. After the third failure the listener
+   rejects without requeue. RabbitMQ routes the rejected message to the
+   durable `tf.ticket.dead` queue for investigation. A failed email can leave
+   a downloadable PDF. A dead letter is not automatically republished.
+
+**SMTP limitation.** If Mailpit accepts the email and the worker fails before
+the database commits `mailed_at`, a retry can deliver the same attachment
+twice. SMTP and PostgreSQL do not share a transaction.
+
+### Ticket verification
+
+`mvn -f backend/pom.xml test` renders a PDF, reads its text, decodes the QR
+from the rendered page and compares it to the UUID. The Docker build runs the
+same test. The race script uses disposable PostgreSQL, Redis, RabbitMQ and
+Mailpit services. Only the isolated broker enables the management plugin for
+duplicate and invalid message injection. The suite checks owner access, a
+broker outage and recovery, dead-letter routing, database state and byte-for-byte
+agreement between Mailpit attachments and downloaded PDFs.
 
 ## Simulated payments
 
@@ -276,6 +359,7 @@ Every POST and DELETE needs the X-TicketFlow header with value ticketflow. JSON 
 | GET /bookings/me | cookie or Bearer | owner history |
 | POST /payments | bookingId and Idempotency-Key | 201, replay 200, 400, 401, 404 or 409 |
 | GET /payments/me | cookie or Bearer | owner receipts or 401 |
+| GET /payments/{id}/ticket | cookie or Bearer | 200 PDF, 202, 401 or 404 |
 | GET /admin/stats | ADMIN only | 200 or 401/403 |
 
 No default admin. Optional local demo only, register admin@example.invalid first and promote that one test user from PowerShell.
