@@ -1,4 +1,82 @@
-# TicketFlow · Phase 2
+# TicketFlow · Phase 3
+
+## Booking history index benchmark
+
+With Docker Compose running, use PowerShell in the repository root. The first
+command runs the existing smoke checks. The second runs those checks and then
+benchmarks PostgreSQL. No application rebuild is required for the script.
+
+~~~powershell
+.\verify.ps1
+.\verify.ps1 -Benchmark
+~~~
+
+If Windows blocks the downloaded unsigned script, inspect it first. The following
+command uses a process-only execution policy and leaves system settings unchanged.
+
+~~~powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -Command '.\verify.ps1 -Benchmark'
+~~~
+
+### Query and index review
+
+`BookingRepository.mine` binds the authenticated account ID to this query.
+
+~~~sql
+SELECT id, event_id, seat_label
+FROM bookings
+WHERE account_id = ?
+ORDER BY id DESC;
+~~~
+
+The live table already has three B-tree indexes. The primary key supports ID
+lookups, the unique key on `(event_id, seat_label)` prevents double booking,
+and `bookings_owner_idx (account_id, id DESC)` groups each owner's rows in
+the requested order. No additional production index or query change was needed.
+
+### Method
+
+1. In one psql connection and transaction, copy the booking column definitions,
+   defaults and identity into a temporary table. Keep the primary key and seat
+   uniqueness in both configurations. Omit foreign keys so no live accounts,
+   events or seats are required.
+2. Use `generate_series(1, 100000)` to interleave 1,000 accounts across 100
+   events. Check that each account owns exactly 100 rows, then use the same
+   analyzed data for both configurations. The script runs `ANALYZE` once after loading.
+3. Run the query for account 501 against the temporary table with
+   `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`. Discard one warm-up and take the
+   fourth sorted PostgreSQL execution time from seven measured executions.
+4. Add only the temporary owner index, measure its main fork using
+   `pg_relation_size`, then repeat the same query and sampling procedure.
+5. Outside the timings, execute the SELECT in each configuration and compare
+   all 100 ordered rows including every selected field. Roll back the transaction.
+   On SQL errors, psql exits and PostgreSQL cleans up the temporary session data.
+
+### Measured results
+
+Local Docker Compose, PostgreSQL 17.12, 2027-01-01. The final verification run
+produced the following medians and corresponding plans.
+
+| Owner index | Median ms | Local hits / reads | Extra index bytes | Plan, root first |
+|---|---:|---:|---:|---|
+| Without | 5.435 | 834 / 0 | 0 | Sort → Seq Scan |
+| With | 0.156 | 103 / 0 | 3,178,496 | Sort → Bitmap Heap Scan → Bitmap Index Scan |
+
+**34.84× speedup** (baseline median divided by indexed median) and **97.13%
+lower execution time** (100 × (1 − indexed median / baseline median)).
+Both queries returned the same 100 records in the same order. PostgreSQL used
+the owner index to locate rows, then sorted them because the bitmap scan
+visits heap pages in physical order.
+
+Sorted execution times in milliseconds, excluding warm-ups
+
+- Without owner index — 5.040, 5.272, 5.301, 5.435, 5.463, 5.963, 6.441
+- With owner index — 0.144, 0.146, 0.150, 0.156, 0.174, 0.180, 0.184
+
+An earlier run measured 10.569 ms and 0.475 ms (22.25×). Host load, cache
+state and data distribution affect timings. These are warm temporary-table
+execution measurements. They exclude planning, index construction, HTTP,
+authentication and client latency. The application already uses the index.
 
 ## Existing project upgrade
 
