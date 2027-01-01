@@ -37,3 +37,7 @@ strong{display:block;font-size:24px;letter-spacing:-.04em;margin:8px 0 18px}
 .row strong{font-size:16px;margin:auto auto auto 0;letter-spacing:normal}
 .primary{background:#116657;color:white}
 .account p{margin:12px 0 0}
+.booking{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:16px 0;border-bottom:1px solid #dae4df}
+.booking small{display:block;margin-top:6px;color:#49605d}
+.payments{margin:24px 0 6px}
+.primary:disabled{opacity:.65}
