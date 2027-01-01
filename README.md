@@ -1,4 +1,96 @@
-# TicketFlow · Phase 3
+# TicketFlow · Phase 4
+
+## Redis catalog and rate limits
+
+Run from the existing project root with Docker Desktop running. Keep the existing
+`.env` and `pgdata`. Only the app is published, at http://127.0.0.1:8081.
+The app waits for PostgreSQL and Redis health checks during Compose startup.
+Redis 7 runs on the internal Compose network with temporary storage. Recreating
+the Redis container clears its catalog and counters. Both the Redis connection
+and command timeouts are one second.
+
+~~~powershell
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+.\verify.ps1
+.\verify.ps1 -CacheBenchmark
+.\race.ps1
+~~~
+
+### Event catalog
+
+`GET /api/v1/events` returns the existing JSON array. The `X-Cache` header
+describes the metadata lookup.
+
+| Header | How the server handled metadata |
+|---|---|
+| MISS | Read PostgreSQL, then store JSON at `tf:catalog:v1` for 300 seconds |
+| HIT | Read the JSON from Redis without extending the TTL |
+| BYPASS | Serve PostgreSQL data when the cache is unavailable |
+
+Only `id`, `title`, `venue`, `startsAt` and `priceLkr` are cached. Every
+request runs one grouped availability query across all events. A booking is
+visible on the next read even during a cache hit. Event metadata edits can
+take up to five minutes to appear. An admin can invalidate the catalog early
+using a session cookie or Bearer token and the `X-TicketFlow: ticketflow`
+header. The next successful catalog read repopulates the key.
+
+### Fixed windows
+
+| Operation | Counter identity | Allowance per 60 seconds |
+|---|---|---:|
+| POST /api/v1/auth/login | Direct remote IP, shared across session and JWT | 5 |
+| POST /api/v1/bookings | Authenticated account ID | 10 |
+
+One atomic Redis Lua script increments the counter and sets its expiry on
+the first request only. Successful and failed attempts count. The booking
+interceptor authenticates first, so anonymous requests receive 401 without
+using an account slot. Forwarded IP headers are ignored. Clients behind one
+proxy may share the login limit.
+
+Blocked requests receive 429 with the remaining whole seconds rounded up in
+`Retry-After`. If Redis becomes unavailable, login, authenticated booking
+and admin invalidation return 503. Catalog reads continue with BYPASS.
+Redis stores no passwords, authentication tokens, booking receipts or seat counts.
+
+### Cache measurements
+
+Run `.\verify.ps1 -CacheBenchmark -Benchmark` to run the cache and SQL
+benchmarks together. If Windows blocks the unsigned scripts, review them first
+and use a separate PowerShell process for each run.
+
+~~~powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1 -CacheBenchmark -Benchmark
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\race.ps1
+~~~
+
+The cache benchmark deletes only `tf:catalog:v1` before each pair. One HTTP
+client times the complete GET responses and checks MISS followed by HIT.
+Deletion and the first warm-up pair are excluded. Avoid other catalog requests
+during measurement because they may populate the key between calls.
+
+Local Docker Compose run with Redis 7.4.12, two events and one existing booking
+
+| Pair | MISS ms | HIT ms |
+|---:|---:|---:|
+| 1 | 21.890 | 14.440 |
+| 2 | 13.527 | 10.328 |
+| 3 | 11.893 | 10.386 |
+| 4 | 11.228 | 9.015 |
+| 5 | 14.931 | 10.724 |
+| 6 | 17.856 | 9.379 |
+| 7 | 11.784 | 9.668 |
+| **Median** | **13.527** | **10.328** |
+
+Median MISS divided by median HIT was **1.31×**. These HTTP timings include
+live availability and response serialization. They vary with host load and
+catalog size. The comparison measures a cold key against a warm key.
+
+The isolated race script uses a separate Compose network, temporary PostgreSQL
+and a three-second test catalog TTL. It tests expiration, availability on a HIT,
+concurrent limits, ownership, duplicate booking, admin permissions and Redis
+outage behavior. Only the isolated Redis service is stopped during the outage.
 
 ## Booking history index benchmark
 
@@ -105,13 +197,16 @@ Script fail aana docker compose logs --tail 80 app check pannunga. Credentials s
 
 ## API under /api/v1
 
-Every POST needs the X-TicketFlow header with value ticketflow. JSON bodies use Content-Type application/json. No cross-origin access is configured.
+Every POST and DELETE needs the X-TicketFlow header with value ticketflow. JSON bodies use Content-Type application/json. No cross-origin access is configured.
 
 | Route | Input | Result |
 |---|---|---|
 | POST /auth/register | email, password | 201 or duplicate 409 |
-| POST /auth/login?mode=session | email, password | 200 and session cookie |
-| POST /auth/login?mode=jwt | email, password | 200 and token pair |
+| POST /auth/login?mode=session | email, password | 200 and session cookie, 401, 429 or 503 |
+| POST /auth/login?mode=jwt | email, password | 200 and token pair, 401, 429 or 503 |
+| GET /events | public | 200 with X-Cache |
+| POST /bookings | authenticated, eventId and seatLabel | 201, 400, 401, 404, 409, 429 or 503 |
+| DELETE /admin/cache/events | ADMIN only | 204, 401, 403 or 503 |
 | GET /auth/me | cookie or Bearer access token | 200 or 401 |
 | POST /auth/refresh | refreshToken | 200 rotated tokens or 401 |
 | POST /auth/logout | {} for session or refreshToken for JWT | 204 |
@@ -125,7 +220,7 @@ docker compose exec db psql -U ticketflow -d ticketflow -c "UPDATE accounts SET 
 ~~~
 
 Session mode-la antha account login pannittu /api/v1/admin/stats open pannunga.
-JWT logout revokes the supplied refresh token. A copied access token remains valid until expiry. Single-instance local HTTP demo only. Signing key and sessions reset at app restart. Use HTTPS, secure cookies, managed keys, rate limiting and session infrastructure before public deployment.
+JWT logout revokes the supplied refresh token. A copied access token remains valid until expiry. Single-instance local HTTP demo only. Signing key and sessions reset at app restart. Use HTTPS, secure cookies, managed keys and session infrastructure before public deployment.
 
 ## How booking works
 

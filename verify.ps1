@@ -1,4 +1,4 @@
-param([switch]$Benchmark)
+param([switch]$Benchmark, [switch]$CacheBenchmark)
 
 $ErrorActionPreference = 'Stop'
 $binding = docker compose port app 8080
@@ -70,6 +70,40 @@ foreach ($route in 'auth/me','bookings/me','admin/stats') {
 }
 $rows | Format-Table
 Write-Host "PASS - UI shell, JavaScript, events, seats and anonymous 401 checks at $base"
+
+if ($CacheBenchmark) {
+    Add-Type -AssemblyName System.Net.Http
+    $client = [System.Net.Http.HttpClient]::new()
+    $client.Timeout = [TimeSpan]::FromSeconds(10)
+    $times = @{ MISS = @(); HIT = @() }
+    try {
+        for ($pair = 0; $pair -le 7; $pair++) {
+            # Invalidation is outside the timer. Leave every other Redis key alone.
+            docker compose exec -T redis redis-cli DEL tf:catalog:v1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Catalog deletion failed.' }
+            foreach ($expectedStatus in 'MISS','HIT') {
+                $timer = [System.Diagnostics.Stopwatch]::StartNew()
+                $reply = $client.GetAsync("$base/api/v1/events").GetAwaiter().GetResult()
+                $timer.Stop()
+                try {
+                    $null = $reply.EnsureSuccessStatusCode()
+                    $actual = $reply.Headers.GetValues('X-Cache') -join ','
+                    if ($actual -ne $expectedStatus) {
+                        throw "Pair $pair expected $expectedStatus but received $actual. Check for concurrent catalog requests."
+                    }
+                    if ($pair -gt 0) { $times[$actual] += $timer.Elapsed.TotalMilliseconds }
+                } finally { $reply.Dispose() }
+            }
+        }
+    } finally { $client.Dispose() }
+    $miss = ($times.MISS | Sort-Object)[3]
+    $hit = ($times.HIT | Sort-Object)[3]
+    if ($hit -le 0) { throw 'Cannot compare a zero-duration HIT.' }
+    0..6 | ForEach-Object {
+        [pscustomobject]@{ Pair = $_ + 1; 'MISS ms' = '{0:F3}' -f $times.MISS[$_]; 'HIT ms' = '{0:F3}' -f $times.HIT[$_] }
+    } | Format-Table -AutoSize | Out-Host
+    Write-Host ('Median HTTP latency: MISS {0:F3} ms | HIT {1:F3} ms | Speedup {2:F2}x' -f $miss,$hit,($miss/$hit))
+}
 
 if (!$Benchmark) { return }
 

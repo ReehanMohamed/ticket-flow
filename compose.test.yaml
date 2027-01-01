@@ -1,4 +1,13 @@
 services:
+  redis:
+    image: redis:7-alpine
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
   db:
     image: postgres:17-alpine
     tmpfs:
@@ -16,10 +25,14 @@ services:
     image: ${RACE_IMAGE:-ticketflow-app:latest}
     pull_policy: never
     environment:
+      SPRING_DATA_REDIS_HOST: redis
+      TICKETFLOW_CATALOG_TTL: 3s
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/test
       SPRING_DATASOURCE_USERNAME: demo
       SPRING_DATASOURCE_PASSWORD: ${RACE_DB_PASSWORD:?Run race.ps1}
     depends_on:
+      redis:
+        condition: service_healthy
       db:
         condition: service_healthy
   check:

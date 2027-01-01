@@ -3,6 +3,15 @@ let login = null
 let pending = null
 export function remember(value){ login = value }
 export function mode(){ return login?.mode || 'session' }
+export function requestNotice(response, action){
+  if(response.status===429){
+    const seconds=Number(response.headers.get('Retry-After'))
+    const wait=seconds>0 ? 'in '+seconds+' second'+(seconds===1?'':'s') : 'shortly'
+    return 'Too many '+action+' attempts. Try again '+wait+'.'
+  }
+  if(response.status===503) return 'The '+action+' service is temporarily unavailable. Please try again later.'
+  return ''
+}
 export function post(body){
   return {method:'POST',headers:{'Content-Type':'application/json','X-TicketFlow':'ticketflow'},
     body:JSON.stringify(body)}

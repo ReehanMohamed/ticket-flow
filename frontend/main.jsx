@@ -2,7 +2,7 @@ import React, {useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import './style.css'
 import {Account} from './Account.jsx'
-import {api,post,remember} from './auth.js'
+import {api,post,remember,requestNotice} from './auth.js'
 
 const date = new Intl.DateTimeFormat('en-GB',{
   timeZone:'Asia/Colombo', dateStyle:'medium', timeStyle:'short'
@@ -72,6 +72,12 @@ function App(){
     setReceipt(null)
     try {
       const response = await api('bookings',post({eventId:current.id,seatLabel:selected}))
+      const notice=requestNotice(response,'booking')
+      if(notice){
+        report(notice)
+        setBusy(false)
+        return
+      }
       if(response.status===401){
         remember(null);identity(null);report('Session expired. Please sign in again.')
       } else if(response.status===403) report('Booking not permitted.')

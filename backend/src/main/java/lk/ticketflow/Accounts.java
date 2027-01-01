@@ -140,9 +140,13 @@ public class Accounts {
         if (session!=null) session.invalidate();
     }
 
-    public Long count(HttpServletRequest request) {
+    public void requireAdmin(HttpServletRequest request) {
         if (!require(request).role().equals("ADMIN"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    public Long count(HttpServletRequest request) {
+        requireAdmin(request);
         return db.queryForObject("SELECT count(*) FROM bookings",Long.class);
     }
 }
