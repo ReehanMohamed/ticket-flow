@@ -28,11 +28,10 @@ public class Accounts {
     private final NimbusJwtEncoder encoder;
     private final NimbusJwtDecoder decoder;
 
-    public Accounts(JdbcTemplate db) {
+    public Accounts(JdbcTemplate db, @org.springframework.beans.factory.annotation.Value("${JWT_SECRET_B64}") String secret) {
         this.db = db;
-        // Single-instance demo. Restart invalidates issued access tokens.
-        byte[] bytes = new byte[32];
-        random.nextBytes(bytes);
+        byte[] bytes = Base64.getDecoder().decode(secret);
+        if (bytes.length < 32) throw new IllegalArgumentException("JWT signing key must contain at least 32 bytes");
         var key = new SecretKeySpec(bytes,"HmacSHA256");
         encoder = NimbusJwtEncoder.withSecretKey(key).algorithm(MacAlgorithm.HS256).build();
         decoder = NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();

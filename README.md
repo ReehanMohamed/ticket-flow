@@ -1,4 +1,94 @@
-# TicketFlow · Phase 7
+# TicketFlow · Phase 8
+
+## NGINX and horizontal scaling
+
+Keep the existing database and RabbitMQ environment files. Run these commands
+from the project root in PowerShell. The first command adds a random 32-byte
+Base64 signing key only when missing. It preserves valid keys and stops on
+invalid or duplicate entries. Keep both environment files private.
+
+~~~powershell
+.\setup-key.ps1
+docker compose config --quiet
+docker compose build app
+docker compose up -d --no-build
+.\verify.ps1
+~~~
+
+On the first upgrade Compose moves the localhost binding on port 8081 from
+the old app to NGINX. Sign in again after migrating from the old in-memory
+sessions and ephemeral signing key. Keep the named volumes.
+
+**Horizontal scaling** adds processes serving the same workload. **Vertical
+scaling** gives one process more memory or CPU. Here the same Java image runs
+as app, app2 and app3. Only app initializes SQL. The replicas wait for its
+HTTP health check and disable SQL initialization. All three share PostgreSQL,
+Redis, Kafka, RabbitMQ and Mailpit. More replicas also mean more JVM memory,
+database connections and background workers. On a small Docker VM, allow
+extra startup time and enough memory for the test stack alongside development.
+
+**Reverse proxy and round robin.** NGINX serves the UI and API on
+http://127.0.0.1:8081 and cycles requests across healthy backends on port
+8080. Only the proxy publishes the application port. Docker DNS refreshes
+upstream addresses. Inspect `X-Instance-ID` to see which replica responded.
+**Passive failure detection** uses real request failures. One connection
+failure or timeout excludes a peer for five seconds. NGINX can try another
+peer on transport failure but cannot resend a submitted POST. An interrupted
+payment can be retried by the client using its original idempotency key.
+
+**Shared Redis sessions.** Each replica resolves the HttpOnly, SameSite Strict
+`TFSESSION` cookie in the same `tf:sessions` namespace with a 30-minute idle
+timeout. No sticky routing is required. Losing Redis session data requires a
+fresh login. **Shared JWT verification** uses the same `JWT_SECRET_B64` on
+each replica. A five-minute access token remains verifiable across restarts.
+Refresh tokens still rotate in PostgreSQL and expire after eight hours.
+
+**Distributed rate limiting.** The same Redis Lua counters cover all replicas.
+NGINX replaces forwarded addresses with its TCP peer. The application uses
+X-Real-IP only from the Docker DNS address of nginx. Five login attempts per
+minute share one IP window. Ten booking requests per minute share one
+authenticated account window. A NAT gateway can group clients under one IP.
+Redis outages block rate-limited operations. Use a valid bearer token for
+receipt replay during an outage since session lookup itself depends on Redis.
+
+Both transactional outboxes use row locking with SKIP LOCKED. Payment
+uniqueness, ticket row locks, the shared Kafka consumer group and unique
+analytics facts protect against duplicate processing across instances.
+
+### Local load and failover checks
+
+~~~powershell
+.\race.ps1 -AnalyticsOnly
+.\race.ps1 -RegressionOnly
+.\race.ps1 -LoadOnly
+~~~
+
+The first two suites also run together with `.\race.ps1`. All use disposable
+Compose projects with separate credentials and no published ports. The first
+checks session and bearer identity on all replicas, Kafka recovery and replay,
+then stops only the isolated app2 and checks app-1 and app-3. The second checks
+distributed limits, concurrent reservations, payments, PDFs and broker outages.
+
+Load testing measures how the service responds to concurrent requests. The
+optional `load` profile runs k6 with 10 virtual users for 30 seconds against
+only `http://nginx/api/v1/events` inside the Compose network. Redirects and
+usage reporting are disabled. Use `.\race.ps1 -AnalyticsOnly -WithLoad` to
+measure before the analytics scenario. The summary shows requests per second,
+average, p95 and p99 latency, failures and counters per backend. P95 means
+95 percent of observed requests completed within that duration. The isolated
+catalog cache expires after three seconds. Results depend on VM resources
+and cache state. A single run cannot establish a speedup over one backend.
+
+Observed with k6 1.4.2 on the isolated Docker stack, 10 VUs, 30 seconds,
+no separate warm-up. The rate below comes from k6 including the time for
+outstanding requests to finish.
+
+| Requests | Requests/s | Average | P95 | P99 | Failed | app-1 | app-2 | app-3 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,983 | 59.16 | 166.07 ms | 168.03 ms | 3 s | 0.00% | 661 | 661 | 661 |
+
+All responses identified a backend. The high P99 indicates that some
+requests were much slower despite the even distribution.
 
 ## Kafka event analytics
 
@@ -251,7 +341,7 @@ checks the final four paid reservations against their saved prices and owners.
 ## Redis catalog and rate limits
 
 Run from the existing project root with Docker Desktop running. Keep the existing
-`.env` and `pgdata`. Only the app is published, at http://127.0.0.1:8081.
+`.env` and `pgdata`. NGINX publishes the application at http://127.0.0.1:8081.
 The app waits for PostgreSQL and Redis health checks during Compose startup.
 Redis 7 runs on the internal Compose network with temporary storage. Recreating
 the Redis container clears its catalog and counters. Both the Redis connection
@@ -294,7 +384,7 @@ header. The next successful catalog read repopulates the key.
 One atomic Redis Lua script increments the counter and sets its expiry on
 the first request only. Successful and failed attempts count. The booking
 interceptor authenticates first, so anonymous requests receive 401 without
-using an account slot. Forwarded IP headers are ignored. Clients behind one
+using an account slot. NGINX replaces client-supplied IP headers. Clients behind one
 proxy may share the login limit.
 
 Blocked requests receive 429 with the remaining whole seconds rounded up in
@@ -471,7 +561,7 @@ docker compose exec db psql -U ticketflow -d ticketflow -c "UPDATE accounts SET 
 ~~~
 
 Session mode-la antha account login pannittu /api/v1/admin/stats open pannunga.
-JWT logout revokes the supplied refresh token. A copied access token remains valid until expiry. Single-instance local HTTP demo only. Signing key and sessions reset at app restart. Use HTTPS, secure cookies, managed keys and session infrastructure before public deployment.
+JWT logout revokes the supplied refresh token. A copied access token remains valid until expiry. The shared signing key and Redis sessions survive individual backend restarts. This local HTTP demo requires HTTPS and secure cookies before public deployment.
 
 ## How booking works
 

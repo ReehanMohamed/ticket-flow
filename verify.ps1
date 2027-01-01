@@ -1,7 +1,7 @@
 param([switch]$Benchmark, [switch]$CacheBenchmark)
 
 $ErrorActionPreference = 'Stop'
-$binding = docker compose port app 8080
+$binding = docker compose port nginx 80
 if ($LASTEXITCODE -ne 0 -or $binding -notmatch '^127\.0\.0\.1:\d+$') {
     throw 'Start the local stack with docker compose up -d --build first.'
 }

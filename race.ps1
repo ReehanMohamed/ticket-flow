@@ -1,6 +1,6 @@
-param([switch]$AnalyticsOnly, [switch]$RegressionOnly)
+param([switch]$AnalyticsOnly, [switch]$RegressionOnly, [switch]$LoadOnly, [switch]$WithLoad)
 $ErrorActionPreference = "Stop"
-if (!$AnalyticsOnly -and !$RegressionOnly) {
+if (!$AnalyticsOnly -and !$RegressionOnly -and !$LoadOnly) {
     # Run the exact nine-fact scenario on an empty stack before the four-payment regression suite.
     & $PSCommandPath -AnalyticsOnly
 }
@@ -9,6 +9,11 @@ $opts = @("compose","-p",$project,"-f","compose.test.yaml")
 Push-Location $PSScriptRoot
 $previousPassword = $env:RACE_DB_PASSWORD
 $previousMqPassword = $env:RACE_MQ_PASSWORD
+$previousJwt = $env:RACE_JWT_SECRET
+$keyBytes = New-Object byte[] 32
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($keyBytes) } finally { $rng.Dispose() }
+$env:RACE_JWT_SECRET = [Convert]::ToBase64String($keyBytes)
 $env:RACE_MQ_PASSWORD = [guid]::NewGuid().ToString("N")
 $env:RACE_DB_PASSWORD = [guid]::NewGuid().ToString("N")
 function Wait-TicketFlowCheck([string]$marker) {
@@ -32,8 +37,13 @@ function Invoke-AnalyticsSql([string]$sql) {
     return "$result".Trim()
 }
 try {
-    docker @opts up -d app
+    docker @opts up -d nginx
     if ($LASTEXITCODE -ne 0) { throw "Test startup failed. Build ticketflow-app first." }
+    if ($LoadOnly -or $WithLoad) {
+        docker @opts --profile load run --rm --no-deps k6
+        if ($LASTEXITCODE -ne 0) { throw 'Isolated k6 check failed' }
+        if ($LoadOnly) { return }
+    }
     if ($AnalyticsOnly) {
         $check = docker @opts run -d --no-deps check node /race.mjs analytics
         if ($LASTEXITCODE -ne 0) { throw 'Analytics client failed to start' }
@@ -49,7 +59,6 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Test Kafka recovery failed' }
         $paused = $false
         Wait-TicketFlowCheck 'PASS analytics'
-        if ((docker wait $check) -ne '0') { throw 'Analytics HTTP checks failed' }
         $verifyFacts = @'
 SELECT count(*),
        count(*) FILTER (WHERE kind='booking.created'),
@@ -80,6 +89,10 @@ WHERE f.partition_no=r.partition_no AND f.kafka_offset>r.kafka_offset AND f.amou
             throw "Replay failed, advanced offsets $advanced"
         }
         Write-Host 'PASS - replay advanced all nine offsets, facts 3/3/3 and revenue unchanged'
+        docker @opts stop app2
+        if ($LASTEXITCODE -ne 0) { throw 'Could not stop isolated app2' }
+        Wait-TicketFlowCheck 'PASS failover'
+        if ((docker wait $check) -ne '0') { throw 'Analytics HTTP checks failed' }
         return
     }
     docker @opts up -d --no-deps check
@@ -138,5 +151,6 @@ COMMIT;
     docker @opts down
     $env:RACE_DB_PASSWORD = $previousPassword
     $env:RACE_MQ_PASSWORD = $previousMqPassword
+    $env:RACE_JWT_SECRET = $previousJwt
     Pop-Location
 }

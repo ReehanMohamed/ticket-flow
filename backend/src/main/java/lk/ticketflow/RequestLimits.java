@@ -1,6 +1,8 @@
 package lk.ticketflow;
 
 import jakarta.servlet.http.*;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.List;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.dao.DataAccessException;
@@ -34,7 +36,7 @@ public class RequestLimits implements WebMvcConfigurer {
             @Override
             public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
                 return !"POST".equals(request.getMethod())
-                    || allow("tf:limit:login:" + request.getRemoteAddr(), 5, response);
+                    || allow("tf:limit:login:" + clientIp(request), 5, response);
             }
         }).addPathPatterns("/api/v1/auth/login");
 
@@ -47,6 +49,20 @@ public class RequestLimits implements WebMvcConfigurer {
                 return allow("tf:limit:booking:" + owner, 10, response);
             }
         }).addPathPatterns("/api/v1/bookings");
+    }
+
+    private String clientIp(HttpServletRequest request) {
+        String peer = request.getRemoteAddr();
+        String forwarded = request.getHeader("X-Real-IP");
+        if (forwarded != null && forwarded.matches("[0-9a-fA-F:.]{2,45}")) {
+            try {
+                // Only the internal proxy replaces this header with its TCP peer address.
+                if (InetAddress.getByName("nginx").getHostAddress().equals(peer)) return forwarded;
+            } catch (UnknownHostException ignored) {
+                // Never accept a claimed address when proxy identity is unknown.
+            }
+        }
+        return peer;
     }
 
     private boolean allow(String key, int limit, HttpServletResponse response) {
