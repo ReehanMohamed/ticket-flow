@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:17-alpine
+    tmpfs:
+      - /var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: test
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: ${RACE_DB_PASSWORD:?Run race.ps1}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demo", "-d", "test"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+  app:
+    image: ${RACE_IMAGE:-ticketflow-app:latest}
+    pull_policy: never
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/test
+      SPRING_DATASOURCE_USERNAME: demo
+      SPRING_DATASOURCE_PASSWORD: ${RACE_DB_PASSWORD:?Run race.ps1}
+    depends_on:
+      db:
+        condition: service_healthy
+  check:
+    image: node:22-alpine
+    volumes:
+      - ./race.mjs:/race.mjs:ro
+    command: ["node", "/race.mjs"]

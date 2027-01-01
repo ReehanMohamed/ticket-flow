@@ -10,7 +10,7 @@ WORKDIR /code
 COPY backend/pom.xml .
 COPY backend/src src
 COPY --from=ui /ui/dist src/main/resources/static
-RUN mvn -B -ntp package
+RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp package
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app

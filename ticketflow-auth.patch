@@ -1,0 +1,790 @@
+diff --git a/ASTRA.md b/ASTRA.md
+index a521ff9..10ab718 100644
+--- a/ASTRA.md
++++ b/ASTRA.md
+@@ -1,3 +1,7 @@
+-Inspect this TicketFlow Phase 1 code and README first. Keep the Docker project name, PostgreSQL volume, port 8081 and existing booking records. Do not display .env. Run verify.ps1 and race.ps1 where available. Explain actual results in Tanglish. Never invent test results. Keep Phase 1 working before starting the next step.
+-
+-Next task after verification: implement an anonymous server session for booking ownership and a session-scoped idempotency key for POST /api/v1/bookings. Same key and same request should replay the original result. Reject a reused key with a changed request. Keep one winning booking across competing sessions. Use an explicit migration, test retries and simultaneous requests, and document session versus JWT. No real payments. Keep JWT and other roadmap features marked pending until implemented.
++Continue in this existing TicketFlow folder. Do not create another project or ZIP.
++Review the Phase 2 changes without exposing .env. Keep port 8081 and named pgdata.
++Build and verify using docker compose up -d --build, verify.ps1 and race.ps1.
++Fix any compilation or integration failures in place. Test the session and JWT login
++options in the browser. Confirm the admin route rejects a customer and the users
++cannot see each other's history. Keep legacy bookings unassigned. Never clear the
++database. Report actual commands, test outcomes and remaining issues in Tanglish.
+diff --git a/README.md b/README.md
+index 9b0bc3d..453c618 100644
+--- a/README.md
++++ b/README.md
+@@ -1,36 +1,58 @@
+-# TicketFlow · Phase 1
++# TicketFlow · Phase 2
+ 
+-Local demo with Spring Boot, PostgreSQL, React and Docker. Booking is immediate. No authentication, payment, cancellation or automatic expiry yet. Use sample data only.
++## Existing project upgrade
+ 
+-## Windows setup in Tanglish
+-
+-1. ZIP-a separate folder-la extract pannunga. Old project delete panna vendam. New TicketFlow folder-la PowerShell open pannunga. Docker Desktop start pannunga.
+-2. Phase 0 use panniruntha old .env file-a new folder-ku copy pannunga. DB_PASSWORD change panna vendam. APP_PORT=8081 irukkura maathiri set pannunga. Existing Docker project name ticketflow same-a irukkirathaala old pgdata volume reuse aagum. Old app container replace aagum. Two versions same time-la run panna vendam.
+-3. Fresh setup mattum, old volume illaatha case-la password generate pannunga.
++Existing .env, DB_PASSWORD, APP_PORT=8081 and pgdata preserve pannunga.
++Source changes apply pannina piragu project root PowerShell-la run pannunga.
+ 
+ ~~~powershell
+-if (!(Test-Path .env)) {
+-    "DB_PASSWORD=$([guid]::NewGuid().ToString('N'))" | Set-Content .env -Encoding ascii
+-    "APP_PORT=8081" | Add-Content .env -Encoding ascii
+-}
++docker compose up -d --build
++.\verify.ps1
++.\race.ps1
++Start-Process http://127.0.0.1:8081
+ ~~~
+ 
+-4. Build and verify. New Java and UI source include panna rebuild thevai. Maven cache mount first build-la dependencies download pannalaam. Next builds-la cache reuse panna mudiyum.
++Fresh install mattum .env.example copy panni unique DB_PASSWORD set pannunga.
++Old bookings account_id NULL. Seats booked-ah irukkum. Yaarukkum assign aagaathu.
++Script fail aana docker compose logs --tail 80 app check pannunga. Credentials share panna vendam.
++
++## Session vs JWT demo
++
++1. Register click pannunga. Sample email and unique 12+ character demo password use pannunga (max 72 UTF-8 bytes). Real password reuse panna vendam. Public registration always CUSTOMER.
++2. Session mode-la browser HttpOnly cookie send pannum. Server session-la account ID irukkum. Refresh pannina login continue aagum. Idle timeout 30 minutes.
++3. Seat select panni confirm pannunga. My bookings-la booking number check pannunga. Sign out pannunga.
++4. Same account JWT mode-la login pannunga. Same history varanum. Access token 5 minutes. Renew token button or automatic 401 retry fresh pair request pannum. Old refresh token reuse panna 401. Refresh token lifetime 8 hours from issue.
++5. Tokens tab memory-la mattum irukkum. Page reload pannina JWT mode-la login thirumba thevai. Ithu UI storage decision. JWT protocol requirement illa. JWT request-la account and role DB-la lookup pannuvom.
++6. Different account test panna separate browser profile use pannunga. Normal tabs cookies share pannum. Booking history owner ID verified login-la irunthu mattum varum.
++
++## API under /api/v1
++
++Every POST needs the X-TicketFlow header with value ticketflow. JSON bodies use Content-Type application/json. No cross-origin access is configured.
++
++| Route | Input | Result |
++|---|---|---|
++| POST /auth/register | email, password | 201 or duplicate 409 |
++| POST /auth/login?mode=session | email, password | 200 and session cookie |
++| POST /auth/login?mode=jwt | email, password | 200 and token pair |
++| GET /auth/me | cookie or Bearer access token | 200 or 401 |
++| POST /auth/refresh | refreshToken | 200 rotated tokens or 401 |
++| POST /auth/logout | {} for session or refreshToken for JWT | 204 |
++| GET /bookings/me | cookie or Bearer | owner history |
++| GET /admin/stats | ADMIN only | 200 or 401/403 |
++
++No default admin. Optional local demo only, register admin@example.invalid first and promote that one test user from PowerShell.
+ 
+ ~~~powershell
+-docker compose config --quiet
+-docker compose up -d --build
+-docker compose ps
+-.\verify.ps1
+-Start-Process http://127.0.0.1:8081
++docker compose exec db psql -U ticketflow -d ticketflow -c "UPDATE accounts SET role='ADMIN' WHERE email='admin@example.invalid';"
+ ~~~
+ 
+-Script blocked na manual check panna Invoke-RestMethod http://127.0.0.1:8081/api/v1/events use pannunga. Startup fail aana docker compose logs --tail 80 app db check pannunga. Port 8081 busy na .env-la APP_PORT=8082 set panni docker compose up -d --no-build run pannunga. Browser URL-um change pannunga. Password share panna vendam.
++Session mode-la antha account login pannittu /api/v1/admin/stats open pannunga.
++JWT logout revokes the supplied refresh token. A copied access token remains valid until expiry. Single-instance local HTTP demo only. Signing key and sessions reset at app restart. Use HTTPS, secure cookies, managed keys, rate limiting and session infrastructure before public deployment.
+ 
+ ## How booking works
+ 
+ - GET /api/v1/events lists events. GET /api/v1/events/{id}/seats lists seat labels and availability.
+-- POST /api/v1/bookings accepts {"eventId":1,"seatLabel":"A1"}. Use a real ID from GET. Seat labels normalize to uppercase. Successful bookings persist, even after restarting.
++- Authenticated POST /api/v1/bookings accepts {"eventId":1,"seatLabel":"A1"}. Use a real ID from GET. Seat labels normalize to uppercase. Successful bookings persist, even after restarting.
+ - BookingController HTTP request-a Java record-ku map pannum. BookingService input validate panni transaction manage pannum. BookingRepository SQL execute pannum.
+ - Event and seat existence separate-a check pannuvom. Availability UI-la kaattura time-kum user confirm pannura time-kum change aagalaam. Athanaala final decision database-la UNIQUE(event_id,seat_label) enforce pannum.
+ - INSERT ... ON CONFLICT DO NOTHING RETURNING id new booking create aana ID return pannum. Conflict aana empty result varum. Service 409 return pannum. Idhu duplicate prevention. Retry-ku same success response replay panra idempotency next phase.
+@@ -46,7 +68,7 @@ After the main build, run from this folder in Windows PowerShell.
+ 
+ Script execute panna policy allow pannala na script inspect pannittu PowerShell terminal-la contents paste pannalaam. Appadi paste pannumbothu Push-Location $PSScriptRoot line-a Push-Location . endu maathunga.
+ 
+-Test compose separate project name, separate network, memory-la temporary PostgreSQL use pannum. Host port thevai illa. node:22-alpine image local-la illaina pull aagum. Two requests async-a send pannum. Expected HTTP 201 + 409, count 12 to 11, second event unchanged, PostgreSQL booking count exactly 1. Script mudinja temporary containers remove aagum. Main DB touch pannaathu.
++Test compose separate project name, separate network, memory-la temporary PostgreSQL use pannum. Host port thevai illa. node:22-alpine image local-la illaina pull aagum. Session user and JWT user registration, 401/403, token rotation and logout test pannum. Two requests async-a send pannum. Expected HTTP 201 + 409, count 12 to 11, second event unchanged, PostgreSQL booking count exactly 1. Script mudinja temporary containers remove aagum. Main DB touch pannaathu.
+ 
+ ## Manual demo
+ 
+diff --git a/backend/pom.xml b/backend/pom.xml
+index af61893..a6b5af5 100644
+--- a/backend/pom.xml
++++ b/backend/pom.xml
+@@ -11,6 +11,14 @@
+   <version>0.1.0</version>
+   <properties><java.version>21</java.version></properties>
+   <dependencies>
++    <dependency>
++      <groupId>org.springframework.security</groupId>
++      <artifactId>spring-security-oauth2-jose</artifactId>
++    </dependency>
++    <dependency>
++      <groupId>org.springframework.security</groupId>
++      <artifactId>spring-security-crypto</artifactId>
++    </dependency>
+     <dependency>
+       <groupId>org.springframework.boot</groupId>
+       <artifactId>spring-boot-starter-webmvc</artifactId>
+diff --git a/backend/src/main/java/lk/ticketflow/Accounts.java b/backend/src/main/java/lk/ticketflow/Accounts.java
+new file mode 100644
+index 0000000..de2f7f3
+--- /dev/null
++++ b/backend/src/main/java/lk/ticketflow/Accounts.java
+@@ -0,0 +1,148 @@
++package lk.ticketflow;
++
++import jakarta.servlet.http.*;
++import java.nio.charset.StandardCharsets;
++import java.security.*;
++import java.time.Instant;
++import java.util.*;
++import javax.crypto.spec.SecretKeySpec;
++import org.springframework.http.HttpStatus;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
++import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
++import org.springframework.security.oauth2.jwt.*;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++import org.springframework.web.server.ResponseStatusException;
++
++@Service
++public class Accounts {
++    public record User(long id, String email, String role) {}
++    public record Credentials(String email, String password) {}
++    public record Login(User user, String mode, String accessToken, String refreshToken) {}
++    private static final String ISSUER = "https://ticketflow.local";
++    private final JdbcTemplate db;
++    private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(11);
++    private final String dummy = passwords.encode(UUID.randomUUID().toString());
++    private final SecureRandom random = new SecureRandom();
++    private final NimbusJwtEncoder encoder;
++    private final NimbusJwtDecoder decoder;
++
++    public Accounts(JdbcTemplate db) {
++        this.db = db;
++        // Single-instance demo. Restart invalidates issued access tokens.
++        byte[] bytes = new byte[32];
++        random.nextBytes(bytes);
++        var key = new SecretKeySpec(bytes,"HmacSHA256");
++        encoder = NimbusJwtEncoder.withSecretKey(key).algorithm(MacAlgorithm.HS256).build();
++        decoder = NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
++        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(ISSUER));
++    }
++
++    private ResponseStatusException denied() {
++        return new ResponseStatusException(HttpStatus.UNAUTHORIZED);
++    }
++
++    private String validate(Credentials c) {
++        String email = c.email()==null ? "" : c.email().strip().toLowerCase(Locale.ROOT);
++        if (email.length()>254 || !email.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")
++                || c.password()==null || c.password().length()<12
++                || c.password().getBytes(StandardCharsets.UTF_8).length>72)
++            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
++        return email;
++    }
++
++    public User register(Credentials credentials) {
++        String email = validate(credentials);
++        return db.query("""
++            INSERT INTO accounts(email,password_hash) VALUES (?,?)
++            ON CONFLICT(email) DO NOTHING RETURNING id,email,role
++            """, (rs,i)->new User(rs.getLong(1),rs.getString(2),rs.getString(3)),
++            email,passwords.encode(credentials.password())).stream().findFirst()
++            .orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
++    }
++
++    private User user(long id) {
++        return db.query("SELECT email,role FROM accounts WHERE id=?",
++            (rs,i)->new User(id,rs.getString(1),rs.getString(2)),id)
++            .stream().findFirst().orElseThrow(this::denied);
++    }
++
++    public Login login(Credentials credentials, String mode, HttpServletRequest request) {
++        String email = validate(credentials);
++        record Row(long id, String hash) {}
++        var row = db.query("SELECT id,password_hash FROM accounts WHERE email=?",
++            (rs,i)->new Row(rs.getLong(1),rs.getString(2)),email)
++            .stream().findFirst().orElse(new Row(-1,dummy));
++        if (!passwords.matches(credentials.password(),row.hash()) || row.id()<0) throw denied();
++        if (!Set.of("session","jwt").contains(mode))
++            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
++        var account = user(row.id());
++        var old = request.getSession(false);
++        if (old!=null) old.invalidate();
++        if (mode.equals("jwt")) return issue(account);
++        request.getSession(true).setAttribute("account",account.id());
++        return new Login(account,"session",null,null);
++    }
++
++    public User require(HttpServletRequest request) {
++        String header = request.getHeader("Authorization");
++        if (header!=null) {
++            if (!header.startsWith("Bearer ")) throw denied();
++            try {
++                var jwt = decoder.decode(header.substring(7));
++                if (jwt.getExpiresAt()==null || !jwt.getExpiresAt().isAfter(Instant.now())
++                    || !jwt.getAudience().contains("ticketflow-api")) throw denied();
++                return user(Long.parseLong(jwt.getSubject()));
++            } catch (JwtException | IllegalArgumentException ex) { throw denied(); }
++        }
++        var session = request.getSession(false);
++        if (session!=null && session.getAttribute("account") instanceof Long id) return user(id);
++        throw denied();
++    }
++
++    private String digest(String token) {
++        if (token==null || token.length()!=43) throw denied();
++        try {
++            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
++                .digest(token.getBytes(StandardCharsets.UTF_8)));
++        } catch (NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
++    }
++
++    private Login issue(User account) {
++        Instant now = Instant.now();
++        var claims = JwtClaimsSet.builder().issuer(ISSUER).audience(List.of("ticketflow-api"))
++            .subject(Long.toString(account.id())).issuedAt(now).expiresAt(now.plusSeconds(300))
++            .id(UUID.randomUUID().toString()).build();
++        var header = JwsHeader.with(MacAlgorithm.HS256).build();
++        String access = encoder.encode(JwtEncoderParameters.from(header,claims)).getTokenValue();
++        byte[] bytes = new byte[32];
++        random.nextBytes(bytes);
++        String refresh = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
++        db.update("DELETE FROM refresh_tokens WHERE expires_at<=now()");
++        db.update("INSERT INTO refresh_tokens VALUES (?,?,now()+interval '8 hours')",
++            digest(refresh),account.id());
++        return new Login(account,"jwt",access,refresh);
++    }
++
++    @Transactional
++    public Login refresh(String token) {
++        long id = db.query("""
++            DELETE FROM refresh_tokens WHERE token_hash=? AND expires_at>now()
++            RETURNING account_id
++            """,(rs,i)->rs.getLong(1),digest(token)).stream().findFirst().orElseThrow(this::denied);
++        return issue(user(id));
++    }
++
++    public void logout(HttpServletRequest request,String token) {
++        if (token!=null) db.update("DELETE FROM refresh_tokens WHERE token_hash=?",digest(token));
++        var session = request.getSession(false);
++        if (session!=null) session.invalidate();
++    }
++
++    public Long count(HttpServletRequest request) {
++        if (!require(request).role().equals("ADMIN"))
++            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
++        return db.queryForObject("SELECT count(*) FROM bookings",Long.class);
++    }
++}
+diff --git a/backend/src/main/java/lk/ticketflow/ApiFilter.java b/backend/src/main/java/lk/ticketflow/ApiFilter.java
+new file mode 100644
+index 0000000..a2fd19d
+--- /dev/null
++++ b/backend/src/main/java/lk/ticketflow/ApiFilter.java
+@@ -0,0 +1,26 @@
++package lk.ticketflow;
++
++import jakarta.servlet.*;
++import jakarta.servlet.http.*;
++import org.springframework.stereotype.Component;
++import org.springframework.web.filter.OncePerRequestFilter;
++import java.io.IOException;
++
++@Component
++public class ApiFilter extends OncePerRequestFilter {
++    @Override
++    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
++                                    FilterChain chain) throws ServletException, IOException {
++        // Same-origin API only. Never enable permissive CORS with credentialed requests.
++        if (!"GET".equals(request.getMethod()) && !"HEAD".equals(request.getMethod())
++                && !"ticketflow".equals(request.getHeader("X-TicketFlow"))) {
++            response.sendError(403);
++            return;
++        }
++        if (request.getRequestURI().startsWith("/api/"))
++            response.setHeader("Cache-Control", "no-store");
++        response.setHeader("X-Frame-Options","DENY");
++        response.setHeader("X-Content-Type-Options","nosniff");
++        chain.doFilter(request,response);
++    }
++}
+diff --git a/backend/src/main/java/lk/ticketflow/AuthController.java b/backend/src/main/java/lk/ticketflow/AuthController.java
+new file mode 100644
+index 0000000..e01e557
+--- /dev/null
++++ b/backend/src/main/java/lk/ticketflow/AuthController.java
+@@ -0,0 +1,45 @@
++package lk.ticketflow;
++
++import jakarta.servlet.http.HttpServletRequest;
++import java.util.Map;
++import org.springframework.http.HttpStatus;
++import org.springframework.web.bind.annotation.*;
++import lk.ticketflow.Accounts.*;
++
++@RestController
++@RequestMapping("/api/v1")
++public class AuthController {
++    private final Accounts accounts;
++    public AuthController(Accounts accounts) { this.accounts = accounts; }
++    public record Token(String refreshToken) {}
++
++    @PostMapping("/auth/register")
++    @ResponseStatus(HttpStatus.CREATED)
++    public User register(@RequestBody Credentials credentials) {
++        return accounts.register(credentials);
++    }
++
++    @PostMapping("/auth/login")
++    public Login login(@RequestBody Credentials credentials,
++                       @RequestParam(name="mode",defaultValue="session") String mode,
++                       HttpServletRequest request) {
++        return accounts.login(credentials,mode,request);
++    }
++
++    @PostMapping("/auth/refresh")
++    public Login refresh(@RequestBody Token token) { return accounts.refresh(token.refreshToken()); }
++
++    @PostMapping("/auth/logout")
++    @ResponseStatus(HttpStatus.NO_CONTENT)
++    public void logout(HttpServletRequest request,@RequestBody(required=false) Token token) {
++        accounts.logout(request,token==null ? null : token.refreshToken());
++    }
++
++    @GetMapping("/auth/me")
++    public User me(HttpServletRequest request) { return accounts.require(request); }
++
++    @GetMapping("/admin/stats")
++    public Map<String,Long> stats(HttpServletRequest request) {
++        return Map.of("bookings",accounts.count(request));
++    }
++}
+diff --git a/backend/src/main/java/lk/ticketflow/BookingController.java b/backend/src/main/java/lk/ticketflow/BookingController.java
+index d0b9e50..ca071b7 100644
+--- a/backend/src/main/java/lk/ticketflow/BookingController.java
++++ b/backend/src/main/java/lk/ticketflow/BookingController.java
+@@ -1,6 +1,7 @@
+ package lk.ticketflow;
+ 
+ import java.util.List;
++import jakarta.servlet.http.HttpServletRequest;
+ import org.springframework.http.HttpStatus;
+ import org.springframework.web.bind.annotation.*;
+ 
+@@ -9,7 +10,10 @@ import org.springframework.web.bind.annotation.*;
+ public class BookingController {
+     private final BookingService service;
+ 
+-    public BookingController(BookingService service) {
++    private final Accounts accounts;
++
++    public BookingController(BookingService service, Accounts accounts) {
++        this.accounts = accounts;
+         this.service = service;
+     }
+ 
+@@ -24,7 +28,12 @@ public class BookingController {
+ 
+     @PostMapping("/bookings")
+     @ResponseStatus(HttpStatus.CREATED)
+-    public Booking reserve(@RequestBody Request request) {
+-        return service.reserve(request);
++    public Booking reserve(@RequestBody Request request, HttpServletRequest http) {
++        return service.reserve(request,accounts.require(http).id());
++    }
++
++    @GetMapping("/bookings/me")
++    public List<Booking> mine(HttpServletRequest http) {
++        return service.mine(accounts.require(http).id());
+     }
+ }
+diff --git a/backend/src/main/java/lk/ticketflow/BookingRepository.java b/backend/src/main/java/lk/ticketflow/BookingRepository.java
+index 0d11fc2..2017e80 100644
+--- a/backend/src/main/java/lk/ticketflow/BookingRepository.java
++++ b/backend/src/main/java/lk/ticketflow/BookingRepository.java
+@@ -34,13 +34,18 @@ public class BookingRepository {
+             """, (rs, i) -> new Seat(rs.getString("label"), rs.getBoolean("available")), id);
+     }
+ 
+-    public Optional<Booking> claim(long id, String label) {
++    public List<Booking> mine(long owner) {
++        return db.query("SELECT id,event_id,seat_label FROM bookings WHERE account_id=? ORDER BY id DESC",
++            (rs,i)->new Booking(rs.getLong(1),rs.getLong(2),rs.getString(3)),owner);
++    }
++
++    public Optional<Booking> claim(long id, String label, long owner) {
+         // The unique index arbitrates simultaneous attempts, even across app replicas.
+         return db.query("""
+-            INSERT INTO bookings(event_id, seat_label) VALUES (?, ?)
++            INSERT INTO bookings(event_id, seat_label, account_id) VALUES (?, ?, ?)
+             ON CONFLICT (event_id, seat_label) DO NOTHING
+             RETURNING id
+-            """, (rs, i) -> new Booking(rs.getLong("id"), id, label), id, label)
++            """, (rs, i) -> new Booking(rs.getLong("id"), id, label), id, label, owner)
+             .stream().findFirst();
+     }
+ }
+diff --git a/backend/src/main/java/lk/ticketflow/BookingService.java b/backend/src/main/java/lk/ticketflow/BookingService.java
+index c6f9a70..37861bb 100644
+--- a/backend/src/main/java/lk/ticketflow/BookingService.java
++++ b/backend/src/main/java/lk/ticketflow/BookingService.java
+@@ -29,8 +29,12 @@ public class BookingService {
+         return repository.seats(eventId);
+     }
+ 
++    public List<Booking> mine(long owner) {
++        return repository.mine(owner);
++    }
++
+     @Transactional
+-    public Booking reserve(Request request) {
++    public Booking reserve(Request request, long owner) {
+         String label = request.seatLabel() == null ? "" :
+             request.seatLabel().strip().toUpperCase(Locale.ROOT);
+         if (!label.matches("[A-Z]{1,3}[1-9][0-9]{0,3}"))
+@@ -39,7 +43,7 @@ public class BookingService {
+         long id = request.eventId();
+         if (!repository.seatExists(id, label))
+             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found");
+-        return repository.claim(id, label)
++        return repository.claim(id, label, owner)
+             .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Seat already booked"));
+     }
+ }
+diff --git a/backend/src/main/resources/application.properties b/backend/src/main/resources/application.properties
+index 400024e..c56fcec 100644
+--- a/backend/src/main/resources/application.properties
++++ b/backend/src/main/resources/application.properties
+@@ -1,2 +1,6 @@
+ spring.application.name=ticketflow
+ spring.sql.init.mode=always
++server.servlet.session.timeout=30m
++server.servlet.session.cookie.same-site=strict
++server.servlet.session.cookie.http-only=true
++server.servlet.session.tracking-modes=cookie
+diff --git a/backend/src/main/resources/schema.sql b/backend/src/main/resources/schema.sql
+index 8b0c056..ab59499 100644
+--- a/backend/src/main/resources/schema.sql
++++ b/backend/src/main/resources/schema.sql
+@@ -19,3 +19,18 @@ CREATE TABLE IF NOT EXISTS bookings (
+     FOREIGN KEY (event_id, seat_label) REFERENCES seats(event_id, label),
+     UNIQUE(event_id, seat_label)
+ );
++
++CREATE TABLE IF NOT EXISTS accounts (
++    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    email text NOT NULL UNIQUE,
++    password_hash text NOT NULL,
++    role text NOT NULL DEFAULT 'CUSTOMER' CHECK (role IN ('CUSTOMER','ADMIN'))
++);
++-- Legacy rows stay unassigned. Never assign an old ticket to a new account.
++ALTER TABLE bookings ADD COLUMN IF NOT EXISTS account_id bigint REFERENCES accounts(id);
++CREATE INDEX IF NOT EXISTS bookings_owner_idx ON bookings(account_id, id DESC);
++CREATE TABLE IF NOT EXISTS refresh_tokens (
++    token_hash text PRIMARY KEY,
++    account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
++    expires_at timestamptz NOT NULL
++);
+diff --git a/frontend/Account.jsx b/frontend/Account.jsx
+new file mode 100644
+index 0000000..2450fb1
+--- /dev/null
++++ b/frontend/Account.jsx
+@@ -0,0 +1,54 @@
++import React, {useState} from 'react'
++import {post,remember,mode,logout,renew} from './auth.js'
++
++export function Account({user,change,busy}){
++  const [signup,setSignup]=useState(false)
++  const [note,tell]=useState('')
++  const [waiting,wait]=useState(false)
++  async function run(action){
++    wait(true);tell('')
++    try{await action()}catch(e){tell(e.message||'Try again.')}finally{wait(false)}
++  }
++  function submit(e){
++    e.preventDefault()
++    const form=e.currentTarget
++    const {email,password,method}=Object.fromEntries(new FormData(form))
++    run(async()=>{
++      const options=post({email,password})
++      if(signup){
++        const created=await fetch('/api/v1/auth/register',options)
++        if(created.status===409) throw Error('Email already registered. Sign in instead.')
++        if(!created.ok) throw Error('Check email and password (12 characters minimum, 72 bytes maximum).')
++        setSignup(false)
++      }
++      const r=await fetch('/api/v1/auth/login?mode='+method,options)
++      if(!r.ok) throw Error('Sign-in failed. Check email and password.')
++      const data=await r.json()
++      form.reset()
++      remember(data)
++      change(data.user)
++    })
++  }
++  return <section className="account" aria-label="Account">
++    {user ? <div className="row">
++      <strong>{user.email} · {mode().toUpperCase()}</strong>
++      {mode()==='jwt' && <button disabled={busy||waiting} onClick={()=>run(async()=>{
++        await renew();tell('Access token renewed.')
++      })}>Renew token</button>}
++      <button disabled={busy||waiting} onClick={()=>run(async()=>{
++        await logout();change(null)
++      })}>Sign out</button>
++    </div> : <form onSubmit={submit}>
++      <fieldset disabled={waiting||busy} className="row">
++        <label>Email<input type="email" name="email" autoComplete="username" required/></label>
++        <label>Password<input type="password" name="password" minLength="12" required
++          placeholder="12+ characters" autoComplete={signup?'new-password':'current-password'}/></label>
++        <label>Login mode<select name="method"><option value="session">Session</option>
++          <option value="jwt">JWT</option></select></label>
++        <button className="primary">{signup?'Create account':'Sign in'}</button>
++        <button type="button" onClick={()=>{setSignup(!signup);tell('')}}>{signup?'Back to sign in':'Register'}</button>
++      </fieldset>
++    </form>}
++    {note && <p role="status">{note}</p>}
++  </section>
++}
+diff --git a/frontend/auth.js b/frontend/auth.js
+new file mode 100644
+index 0000000..29dc247
+--- /dev/null
++++ b/frontend/auth.js
+@@ -0,0 +1,39 @@
++// Keep JWT credentials in this tab's memory. A reload ends the JWT demo.
++let login = null
++let pending = null
++export function remember(value){ login = value }
++export function mode(){ return login?.mode || 'session' }
++export function post(body){
++  return {method:'POST',headers:{'Content-Type':'application/json','X-TicketFlow':'ticketflow'},
++    body:JSON.stringify(body)}
++}
++export function renew(){
++  if(!login?.refreshToken) return Promise.reject(Error('Please sign in again.'))
++  const previous = login
++  if(!pending) pending = (async()=>{
++    const response = await fetch('/api/v1/auth/refresh',post({refreshToken:previous.refreshToken}))
++    if(!response.ok) throw Error('Please sign in again.')
++    const next = await response.json()
++    if(login!==previous) throw Error('Login changed.')
++    login = next
++  })().finally(()=>{pending=null})
++  return pending
++}
++export async function api(path,options={}){
++  const send=()=>fetch('/api/v1/'+path,{...options,cache:'no-store',headers:{
++    ...options.headers,...(login?.accessToken?{Authorization:'Bearer '+login.accessToken}:{})
++  }})
++  const original = login
++  const response=await send()
++  if(response.status!==401 || !original?.refreshToken) return response
++  if(login===original){
++    try{ await renew() }catch{return response}
++  }
++  if(login?.user.id!==original.user.id) return response
++  return send()
++}
++export async function logout(){
++  const result=await fetch('/api/v1/auth/logout',post({refreshToken:login?.refreshToken}))
++  if(!result.ok) throw Error('Logout failed. Please retry.')
++  login=null
++}
+diff --git a/frontend/main.jsx b/frontend/main.jsx
+index 23a221b..6fc6924 100644
+--- a/frontend/main.jsx
++++ b/frontend/main.jsx
+@@ -1,6 +1,8 @@
+ import React, {useEffect, useState} from 'react'
+ import {createRoot} from 'react-dom/client'
+ import './style.css'
++import {Account} from './Account.jsx'
++import {api,post,remember} from './auth.js'
+ 
+ const date = new Intl.DateTimeFormat('en-GB',{
+   timeZone:'Asia/Colombo', dateStyle:'medium', timeStyle:'short'
+@@ -12,6 +14,23 @@ async function read(path){
+ }
+ 
+ function App(){
++  const [user,setUser]=useState(null)
++  const [history,setHistory]=useState([])
++  const [historyError,setHistoryError]=useState('')
++  const [revision,update]=useState(0)
++  function identity(account){
++    setUser(account);setHistory([]);setHistoryError('')
++    select('');report('');setReceipt(null)
++  }
++  useEffect(()=>{
++    let active=true
++    if(user) api('bookings/me').then(async r=>{
++      if(!r.ok) throw Error()
++      const rows=await r.json()
++      if(active){setHistory(rows);setHistoryError('')}
++    }).catch(()=>{if(active)setHistoryError('History unavailable. Sign in again if your session expired.')})
++    return ()=>{active=false}
++  },[user,revision])
+   const [events, setEvents] = useState([])
+   const [current, setCurrent] = useState(null)
+   const [seats, setSeats] = useState([])
+@@ -35,7 +54,10 @@ function App(){
+       report('Could not refresh availability. Try again.')
+     } finally { setBusy(false) }
+   }
+-  useEffect(()=>{load()},[])
++  useEffect(()=>{
++    api('auth/me').then(async r=>{if(r.ok)setUser(await r.json())})
++      .catch(()=>{}).finally(()=>load())
++  },[])
+ 
+   function change(id){
+     setReceipt(null)
+@@ -49,13 +71,14 @@ function App(){
+     report('')
+     setReceipt(null)
+     try {
+-      const response = await fetch('/api/v1/bookings',{
+-        method:'POST',headers:{'Content-Type':'application/json'},
+-        body:JSON.stringify({eventId:current.id,seatLabel:selected})
+-      })
+-      if(response.status===201) {
++      const response = await api('bookings',post({eventId:current.id,seatLabel:selected}))
++      if(response.status===401){
++        remember(null);identity(null);report('Session expired. Please sign in again.')
++      } else if(response.status===403) report('Booking not permitted.')
++      else if(response.status===201) {
+         const booking = await response.json()
+         setReceipt({...booking,title:current.title})
++        update(n=>n+1)
+       } else if(response.status===409) report('Someone booked '+selected+' first. Pick another seat.')
+       else if(response.status===404) report('This event or seat is no longer listed.')
+       else if(response.status===400) report('Invalid selection. Please choose again.')
+@@ -68,6 +91,7 @@ function App(){
+     <header><b>TicketFlow<span>.</span></b><small>SRI LANKA &nbsp; / &nbsp; DEMO</small></header>
+     <h1>Campus events</h1>
+     <p>All times in Sri Lanka · Sample listings · No payment required</p>
++    <Account user={user} change={identity} busy={busy}/>
+     <div className="grid">
+       <section aria-label="Events">
+         {events.map(e=><button key={e.id} className="event" disabled={busy}
+@@ -88,8 +112,8 @@ function App(){
+             onClick={()=>{select(s.label);report('');setReceipt(null)}}>{s.label}</button>)}
+         </div>
+         <p>Crossed out seats are booked.</p>
+-        <button className="confirm" disabled={busy||!selected} onClick={book}>
+-          {busy?'Please wait…':selected?'Confirm '+selected+' · LKR '+current.priceLkr:'Select a seat'}
++        <button className="confirm" disabled={busy||!selected||!user} onClick={book}>
++          {busy?'Please wait…':!user?'Sign in to book':selected?'Confirm '+selected+' · LKR '+current.priceLkr:'Select a seat'}
+         </button>
+         <div role="status">
+           {receipt && <div className="receipt">Booking #{receipt.id} confirmed<br/>{receipt.title} · Seat {receipt.seatLabel}</div>}
+@@ -97,6 +121,11 @@ function App(){
+         </div>
+       </section>
+     </div>
++    {user && <section className="account">
++      <h2>My bookings</h2>
++      {historyError ? <p>{historyError}</p> : history.length===0 ? <p>No bookings yet.</p> :
++        history.map(b=><p key={b.id}>#{b.id} · {events.find(e=>e.id===b.eventId)?.title || 'Event '+b.eventId} · Seat {b.seatLabel}</p>)}
++    </section>}
+   </main>
+ }
+ createRoot(document.getElementById('root')).render(<App/>)
+diff --git a/frontend/style.css b/frontend/style.css
+index 6a73a67..dd84882 100644
+--- a/frontend/style.css
++++ b/frontend/style.css
+@@ -30,3 +30,10 @@ strong{display:block;font-size:24px;letter-spacing:-.04em;margin:8px 0 18px}
+ .receipt,.alert{margin:16px 0 0;padding:15px;border-radius:12px;background:#dff5de;line-height:1.6}
+ .alert{background:#ffebdc;color:#7a3519}
+ @media(max-width:740px){.grid{grid-template-columns:1fr;gap:4px}.panel,.event{padding:18px}h1{margin-top:24px}}
++.account{background:#fff;padding:20px;border-radius:18px;margin:18px 0;overflow-wrap:anywhere}
++.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end;border:none;margin:0;padding:0;min-width:0}
++.row label{display:grid;gap:5px;font-weight:600;font-size:13px;flex:1;min-width:130px}
++.row input,.row select{font:16px system-ui;min-width:0;width:100%;padding:10px;border-radius:9px;border:1px solid #adc2bb;background:white;color:inherit}
++.row strong{font-size:16px;margin:auto auto auto 0;letter-spacing:normal}
++.primary{background:#116657;color:white}
++.account p{margin:12px 0 0}
+diff --git a/race.mjs b/race.mjs
+index 245412f..d184249 100644
+--- a/race.mjs
++++ b/race.mjs
+@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
+ import {setTimeout as sleep} from 'node:timers/promises'
+ const base='http://app:8080/api/v1/'
+ const get=path=>fetch(base+path,{signal:AbortSignal.timeout(5000)})
+-const book=(eventId,seatLabel)=>fetch(base+'bookings',{
+-  method:'POST',headers:{'Content-Type':'application/json'},
+-  body:JSON.stringify({eventId,seatLabel}),signal:AbortSignal.timeout(15000)
++const post=(path,data,headers={})=>fetch(base+path,{
++  method:'POST',headers:{'Content-Type':'application/json','X-TicketFlow':'ticketflow',...headers},
++  body:JSON.stringify(data),signal:AbortSignal.timeout(15000)
+ })
++const read=(path,headers)=>fetch(base+path,{headers})
++const tokenHeaders=t=>({Authorization:'Bearer '+t})
+ let initial
+ for(let i=0;i<60;i++){
+   try {
+@@ -16,6 +18,37 @@ for(let i=0;i<60;i++){
+ }
+ assert.ok(initial?.length>=2,'API did not return the seeded events')
+ const [{id,available},second]=initial
++const u={email:'first@example.invalid',password:crypto.randomUUID()}
++const v={email:'second@example.invalid',password:crypto.randomUUID()}
++assert.equal((await post('bookings',{eventId:id,seatLabel:'A1'})).status,401)
++assert.equal((await get('bookings/me')).status,401)
++assert.equal((await fetch(base+'auth/logout',{method:'POST'})).status,403)
++for(const account of [u,v]){
++  const r=await post('auth/register',{...account,role:'ADMIN'})
++  assert.equal(r.status,201)
++  assert.equal((await r.json()).role,'CUSTOMER')
++}
++assert.equal((await post('auth/register',u)).status,409)
++assert.equal((await post('auth/login',{...u,password:v.password})).status,401)
++const session=await post('auth/login?mode=session',u)
++assert.equal(session.status,200)
++const cookie={Cookie:session.headers.get('set-cookie').split(';')[0]}
++assert.equal((await read('auth/me',cookie)).status,200)
++assert.equal((await read('admin/stats',cookie)).status,403)
++const signed=await post('auth/login?mode=jwt',v)
++assert.equal(signed.status,200)
++const initialTokens=await signed.json()
++const rotate=t=>post('auth/refresh',{refreshToken:t})
++const rotated=await rotate(initialTokens.refreshToken)
++assert.equal(rotated.status,200)
++const tokens=await rotated.json()
++assert.equal((await rotate(initialTokens.refreshToken)).status,401)
++const bearer=tokenHeaders(tokens.accessToken)
++assert.equal((await read('auth/me',bearer)).status,200)
++assert.equal((await read('admin/stats',bearer)).status,403)
++assert.equal((await read('auth/me',tokenHeaders('invalid'))).status,401)
++console.log('PASS registration, login, 401/403, refresh rotation')
++const book=(eventId,seatLabel,headers=cookie)=>post('bookings',{eventId,seatLabel},headers)
+ const path='events/'+id+'/seats'
+ const first=await get(path)
+ assert.equal(first.status,200)
+@@ -25,7 +58,7 @@ assert.equal((await book(id,' ')).status,400)
+ assert.equal((await book(id,'A99')).status,404)
+ assert.equal((await get('events/999999/seats')).status,404)
+ console.log('PASS 200, 400, 404')
+-const attempts=await Promise.all([book(id,'A1'),book(id,'A1')])
++const attempts=await Promise.all([book(id,'A1'),book(id,'A1',bearer)])
+ const codes=attempts.map(r=>r.status).sort()
+ assert.deepEqual(codes,[201,409])
+ const winner=await attempts.find(r=>r.status===201).json()
+@@ -39,3 +72,14 @@ const rows=await (await get('events')).json()
+ assert.equal(rows.find(r=>r.id===id).available,11)
+ assert.equal(rows.find(r=>r.id===second.id).available,12)
+ console.log('PASS two concurrent A1 requests returned 201 and 409. Availability 12 -> 11.')
++
++for(const [index,headers] of [cookie,bearer].entries()){
++  const r=await read('bookings/me',headers)
++  assert.equal(r.status,200)
++  assert.deepEqual(await r.json(),attempts[index].status===201?[winner]:[])
++}
++assert.equal((await post('auth/logout',{},cookie)).status,204)
++assert.equal((await read('auth/me',cookie)).status,401)
++assert.equal((await post('auth/logout',{refreshToken:tokens.refreshToken},bearer)).status,204)
++assert.equal((await rotate(tokens.refreshToken)).status,401)
++console.log('PASS owner isolation, session logout and refresh revocation')

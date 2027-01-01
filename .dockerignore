@@ -1,4 +1,5 @@
 .env
+ticketflow-auth.patch
 .git/
 **/node_modules/
 **/target/

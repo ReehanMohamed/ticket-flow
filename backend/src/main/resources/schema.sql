@@ -19,3 +19,18 @@ CREATE TABLE IF NOT EXISTS bookings (
     FOREIGN KEY (event_id, seat_label) REFERENCES seats(event_id, label),
     UNIQUE(event_id, seat_label)
 );
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    email text NOT NULL UNIQUE,
+    password_hash text NOT NULL,
+    role text NOT NULL DEFAULT 'CUSTOMER' CHECK (role IN ('CUSTOMER','ADMIN'))
+);
+-- Legacy rows stay unassigned. Never assign an old ticket to a new account.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS account_id bigint REFERENCES accounts(id);
+CREATE INDEX IF NOT EXISTS bookings_owner_idx ON bookings(account_id, id DESC);
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash text PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL
+);

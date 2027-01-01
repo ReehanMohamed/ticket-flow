@@ -1,116 +1,79 @@
-# TicketFlow · Phase 0
+# TicketFlow · Phase 2
 
-Local portfolio demo. React + Vite → Spring Boot 4 (Java 21, JDBC) → PostgreSQL 17.
-Only event browsing is implemented. Data is fictional. Keep the demo on localhost.
+## Existing project upgrade
 
-## Windows 11 · Tanglish walkthrough
-
-1. Docker Desktop open pannunga. Linux containers mode-la engine ready aagattum. First build-ku internet venum. PowerShell-la compose.yaml irukkura folder-ku vaanga.
-
-~~~powershell
-docker version
-docker compose version
-git --version
-~~~
-
-Docker output-la Client, Server rendu sections venum. Server error na Docker Desktop running-a check pannunga. Git version control-ku mattum thevai.
-
-2. Local database password oru thadavai create pannunga. Existing .env iruntha preserve pannum.
-
-~~~powershell
-if (!(Test-Path .env)) {
-    "DB_PASSWORD=$([guid]::NewGuid().ToString('N'))" | Set-Content .env -Encoding ascii
-    "APP_PORT=8080" | Add-Content .env -Encoding ascii
-}
-docker compose config --quiet
-~~~
-
-.env Git-la upload panna koodathu. Database volume first start-la password save pannum. Appuram password mattum change panna connection fail aagalam.
-
-3. App build panni start pannunga.
+Existing .env, DB_PASSWORD, APP_PORT=8081 and pgdata preserve pannunga.
+Source changes apply pannina piragu project root PowerShell-la run pannunga.
 
 ~~~powershell
 docker compose up -d --build
-docker compose ps
-~~~
-
-Dockerfile first React assets build pannum. Maven athai Spring Boot JAR-kulla pack pannum. Compose PostgreSQL ready aanathum app start pannum. Named volume data-va restart-ku appuramum preserve pannum.
-
-4. Rendu endpoints-um verify pannunga.
-
-~~~powershell
-Get-Content -Raw .\verify.ps1
-~~~
-
-Script read pannittu run pannunga. Script execution blocked na keezha irukkura manual commands use pannunga.
-
-~~~powershell
 .\verify.ps1
+.\race.ps1
+Start-Process http://127.0.0.1:8081
 ~~~
+
+Fresh install mattum .env.example copy panni unique DB_PASSWORD set pannunga.
+Old bookings account_id NULL. Seats booked-ah irukkum. Yaarukkum assign aagaathu.
+Script fail aana docker compose logs --tail 80 app check pannunga. Credentials share panna vendam.
+
+## Session vs JWT demo
+
+1. Register click pannunga. Sample email and unique 12+ character demo password use pannunga (max 72 UTF-8 bytes). Real password reuse panna vendam. Public registration always CUSTOMER.
+2. Session mode-la browser HttpOnly cookie send pannum. Server session-la account ID irukkum. Refresh pannina login continue aagum. Idle timeout 30 minutes.
+3. Seat select panni confirm pannunga. My bookings-la booking number check pannunga. Sign out pannunga.
+4. Same account JWT mode-la login pannunga. Same history varanum. Access token 5 minutes. Renew token button or automatic 401 retry fresh pair request pannum. Old refresh token reuse panna 401. Refresh token lifetime 8 hours from issue.
+5. Tokens tab memory-la mattum irukkum. Page reload pannina JWT mode-la login thirumba thevai. Ithu UI storage decision. JWT protocol requirement illa. JWT request-la account and role DB-la lookup pannuvom.
+6. Different account test panna separate browser profile use pannunga. Normal tabs cookies share pannum. Booking history owner ID verified login-la irunthu mattum varum.
+
+## API under /api/v1
+
+Every POST needs the X-TicketFlow header with value ticketflow. JSON bodies use Content-Type application/json. No cross-origin access is configured.
+
+| Route | Input | Result |
+|---|---|---|
+| POST /auth/register | email, password | 201 or duplicate 409 |
+| POST /auth/login?mode=session | email, password | 200 and session cookie |
+| POST /auth/login?mode=jwt | email, password | 200 and token pair |
+| GET /auth/me | cookie or Bearer access token | 200 or 401 |
+| POST /auth/refresh | refreshToken | 200 rotated tokens or 401 |
+| POST /auth/logout | {} for session or refreshToken for JWT | 204 |
+| GET /bookings/me | cookie or Bearer | owner history |
+| GET /admin/stats | ADMIN only | 200 or 401/403 |
+
+No default admin. Optional local demo only, register admin@example.invalid first and promote that one test user from PowerShell.
 
 ~~~powershell
-Invoke-RestMethod http://127.0.0.1:8080/api/v1/events | Format-Table
-Start-Process http://127.0.0.1:8080
+docker compose exec db psql -U ticketflow -d ticketflow -c "UPDATE accounts SET role='ADMIN' WHERE email='admin@example.invalid';"
 ~~~
 
-Fresh DB-la Campus Cricket Cup, Student Tech Day rendu cards-um 12 seats each kaattanum. Script HTML shell + API check pannum. Browser-la React render aaguthaa neenga confirm pannunga.
+Session mode-la antha account login pannittu /api/v1/admin/stats open pannunga.
+JWT logout revokes the supplied refresh token. A copied access token remains valid until expiry. Single-instance local HTTP demo only. Signing key and sessions reset at app restart. Use HTTPS, secure cookies, managed keys, rate limiting and session infrastructure before public deployment.
 
-5. Database-la direct-a count verify pannunga.
+## How booking works
+
+- GET /api/v1/events lists events. GET /api/v1/events/{id}/seats lists seat labels and availability.
+- Authenticated POST /api/v1/bookings accepts {"eventId":1,"seatLabel":"A1"}. Use a real ID from GET. Seat labels normalize to uppercase. Successful bookings persist, even after restarting.
+- BookingController HTTP request-a Java record-ku map pannum. BookingService input validate panni transaction manage pannum. BookingRepository SQL execute pannum.
+- Event and seat existence separate-a check pannuvom. Availability UI-la kaattura time-kum user confirm pannura time-kum change aagalaam. Athanaala final decision database-la UNIQUE(event_id,seat_label) enforce pannum.
+- INSERT ... ON CONFLICT DO NOTHING RETURNING id new booking create aana ID return pannum. Conflict aana empty result varum. Service 409 return pannum. Idhu duplicate prevention. Retry-ku same success response replay panra idempotency next phase.
+- 200 list, 201 created, 400 malformed label or invalid ID, 404 missing event or seat, 409 seat already booked.
+
+## Test without using demo seats
+
+After the main build, run from this folder in Windows PowerShell.
 
 ~~~powershell
-docker compose exec db psql -U ticketflow -d ticketflow -c "SELECT event_id, count(*) FROM seats GROUP BY event_id;"
+.\race.ps1
 ~~~
 
-Expected rendu rows, ovvoru count-um 12. schema.sql tables create pannum. data.sql demo events + seats insert pannum. Restart-la duplicates avoid panna ON CONFLICT DO NOTHING use pannirukkom. Existing table change panna explicit migration thevai.
+Script execute panna policy allow pannala na script inspect pannittu PowerShell terminal-la contents paste pannalaam. Appadi paste pannumbothu Push-Location $PSScriptRoot line-a Push-Location . endu maathunga.
 
-6. First checkpoint save pannunga.
+Test compose separate project name, separate network, memory-la temporary PostgreSQL use pannum. Host port thevai illa. node:22-alpine image local-la illaina pull aagum. Session user and JWT user registration, 401/403, token rotation and logout test pannum. Two requests async-a send pannum. Expected HTTP 201 + 409, count 12 to 11, second event unchanged, PostgreSQL booking count exactly 1. Script mudinja temporary containers remove aagum. Main DB touch pannaathu.
 
-~~~powershell
-git init -b main
-git add .
-git status --short
-~~~
+## Manual demo
 
-.env.example mattum track aaganum. .env list-la iruntha commit panna vendam.
+Rendu browser tabs open panni same event, same free seat select pannunga. First tab confirm pannittu second tab refresh pannaama confirm pannunga. First tab-la booking number, second tab-la conflict message varanum. Ithu stale availability demo. Concurrent test-ku race.ps1 use pannunga.
 
-~~~powershell
-git commit -m "Bootstrap TicketFlow event catalog with Spring Boot, React and PostgreSQL"
-git switch -c feature/seat-booking
-~~~
+## Git and next steps
 
-7. Source change pannina docker compose up -d --build repeat pannunga. Work mudinja docker compose down run pannunga. Volume delete panna vendam.
-
-## Database design
-
-~~~mermaid
-erDiagram
-    EVENTS ||--o{ SEATS : contains
-    SEATS ||--o| BOOKINGS : reserves
-    EVENTS {
-        bigint id PK
-        text slug UK
-        text title
-        text venue
-        timestamptz starts_at
-        int price_lkr
-    }
-    SEATS {
-        bigint event_id PK,FK
-        text label PK
-    }
-    BOOKINGS {
-        bigint id PK
-        bigint event_id FK
-        text seat_label FK
-        timestamptz created_at
-    }
-~~~
-
-A1 rendu different events-la irukkalaam. Same event-la A1-ku oru booking mattum allow panna bookings table-la UNIQUE(event_id, seat_label) irukku. Ippo cancellation illa. Later cancellation add pannumbothu active bookings-ku mattum uniqueness enforce panna migration venum.
-
-## Troubleshooting
-
-- Port busy na .env-la APP_PORT=8081 set panni compose up repeat pannunga. Browser URL-la port-um maathunga.
-- Build fail na docker compose build --progress=plain try pannunga. First error check pannunga.
-- App start fail na docker compose logs --tail 80 app db paathuttu secrets remove panni mattum share pannunga.
-- Docker build-only setup. Host-la Java, Maven, Node.js, PostgreSQL install panna thevai illa.
+Old repo-la custom edits iruntha diff review pannittu merge pannunga. .env commit panna vendam. Existing phase 0 main.js replaced by main.jsx. API and UI on the same origin. Stop with docker compose down. Keep the database volume.
