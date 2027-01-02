@@ -1,4 +1,8 @@
 .env
+**/.env*
+frontend/cdn/
+frontend/public/posters/
+frontend/posters.json
 .rabbitmq.env
 ticketflow-auth.patch
 .git/

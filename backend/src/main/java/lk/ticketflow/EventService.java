@@ -2,6 +2,9 @@ package lk.ticketflow;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -19,9 +22,15 @@ public class EventService {
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
     private final Duration ttl;
+    private final Map<String,Counter> outcomes;
 
     public EventService(EventRepository repository, StringRedisTemplate redis,
-                        ObjectMapper json, @Value("${ticketflow.catalog.ttl}") Duration ttl) {
+                        ObjectMapper json, @Value("${ticketflow.catalog.ttl}") Duration ttl,
+                        MeterRegistry registry) {
+        outcomes = Map.of(
+            "HIT", registry.counter("ticketflow.catalog.requests","result","HIT"),
+            "MISS", registry.counter("ticketflow.catalog.requests","result","MISS"),
+            "BYPASS", registry.counter("ticketflow.catalog.requests","result","BYPASS"));
         this.repository = repository;
         this.redis = redis;
         this.json = json;
@@ -53,6 +62,7 @@ public class EventService {
 
     public Catalog catalog() {
         Snapshot snapshot = metadata();
+        outcomes.get(snapshot.status()).increment();
         var counts = repository.availability();
         return new Catalog(snapshot.status(), snapshot.rows().stream().map(m ->
             new Event(m.id(), m.title(), m.venue(), m.startsAt(), m.priceLkr(),

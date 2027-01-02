@@ -5,14 +5,7 @@ import {Account} from './Account.jsx'
 import {Analytics} from './Analytics.jsx'
 import {api,post,remember,requestNotice} from './auth.js'
 
-const date = new Intl.DateTimeFormat('en-GB',{
-  timeZone:'Asia/Colombo', dateStyle:'medium', timeStyle:'short'
-})
-async function read(path){
-  const response = await fetch('/api/v1/'+path,{cache:'no-store'})
-  if(!response.ok) throw Error('Could not load events. Try again.')
-  return response.json()
-}
+import {Discover,Details,Poster,Icon,lkr,format} from './Discover.jsx'
 
 const paymentKey=(accountId,bookingId)=>`tf:mock-pay:${accountId}:${bookingId}`
 
@@ -47,13 +40,53 @@ function TicketDownload({paymentId}){
   }
   return <div className="ticket">
     <button disabled={waiting} onClick={download}>
-      {waiting?'Checking ticket…':retry?'Retry ticket download':'Download QR Ticket'}
+      {waiting?'Checking ticket…':retry?'Retry ticket download':'Download PDF'}
     </button>
     <span role="status">{notice}</span>
   </div>
 }
 
+
+function TicketQr({id}){
+  const [image,setImage]=useState('')
+  const [status,tell]=useState('Checking ticket…')
+  useEffect(()=>{
+    const controller=new AbortController()
+    let timer,url
+    async function check(){
+      try{
+        const r=await api('payments/'+id+'/qr',{signal:controller.signal})
+        if(controller.signal.aborted)return
+        if(r.status===202){
+          tell('Generating ticket…')
+          timer=setTimeout(check,3000)
+          return
+        }
+        if(!r.ok || !r.headers.get('content-type')?.includes('image/png'))throw Error()
+        const blob=await r.blob()
+        if(!controller.signal.aborted)setImage(url=URL.createObjectURL(blob))
+      }catch{tell('QR unavailable. Refresh history to retry.')}
+    }
+    check()
+    return ()=>{controller.abort();clearTimeout(timer);if(url)URL.revokeObjectURL(url)}
+  },[id])
+  return image?<img width="116" height="116" alt={'Ticket QR for receipt '+id} src={image}/>:<small role="status">{status}</small>
+}
+
 function App(){
+  const [view,show]=useState('Discover')
+  const [modal,dialog]=useState('')
+  const [catalogError,failed]=useState(false)
+  const [loading,refreshing]=useState(false)
+  function go(name){
+    show(name);report('');setPaymentNote('');window.scrollTo(0,0)
+  }
+  function navigate(name){
+    if(name==='My Tickets'&&!user){dialog('wallet');return}
+    go(name)
+    if(name==='Discover')load()
+    if(name==='My Tickets')update(n=>n+1)
+  }
   const [user,setUser]=useState(null)
   const [history,setHistory]=useState([])
   const [historyError,setHistoryError]=useState('')
@@ -64,10 +97,13 @@ function App(){
   function identity(account){
     setUser(account);setHistory([]);setHistoryError('')
     setPayments([]);setPaymentNote('')
-    select('');report('');setReceipt(null)
+    dialog('');report('')
+    if(!account){setReceipt(null);go('Discover');load()}
+    else if(modal==='wallet')go('My Tickets')
   }
   useEffect(()=>{
     let active=true
+    refreshing(!!user)
     if(user) Promise.all(['bookings/me','payments/me'].map(async path=>{
       const response=await api(path)
       if(!response.ok) throw Error()
@@ -79,7 +115,7 @@ function App(){
       for(const receipt of receipts){
         try { sessionStorage.removeItem(paymentKey(user.id,receipt.bookingId)) } catch {}
       }
-    }).catch(()=>{if(active)setHistoryError('History unavailable. Sign in again if your session expired.')})
+    }).catch(()=>{if(active)setHistoryError('History unavailable. Sign in again if your session expired.')}).finally(()=>{if(active)refreshing(false)})
     return ()=>{active=false}
   },[user,revision])
   const [events, setEvents] = useState([])
@@ -90,33 +126,42 @@ function App(){
   const [message, report] = useState('')
   const [receipt, setReceipt] = useState(null)
 
-  async function load(id){
-    setBusy(true)
-    select('')
-    setSeats([])
-    try {
-      const rows = await read('events')
-      setEvents(rows)
-      const event = rows.find(e=>e.id===id) || rows[0]
-      setCurrent(event)
-      if(event) setSeats(await read('events/'+event.id+'/seats'))
-      else report('No events available.')
-    } catch {
-      report('Could not refresh availability. Try again.')
-    } finally { setBusy(false) }
+
+  const version=React.useRef(0)
+  async function load(id,quiet=false){
+    const seq=++version.current
+    if(!quiet)setBusy(true)
+    try{
+      const [rows,places]=await Promise.all(['events',...(id?['events/'+id+'/seats']:[])].map(async path=>{
+        const r=await api(path)
+        if(!r.ok)throw Error()
+        return r.json()
+      }))
+      if(seq!==version.current)return
+      setEvents(rows);failed(false)
+      if(id){
+        setCurrent(rows.find(e=>e.id===id))
+        setSeats(places)
+        select(old=>places.some(s=>s.label===old&&s.available)?old:'')
+      }
+    }catch{if(seq===version.current)failed(true)}
+    finally{if(seq===version.current)setBusy(false)}
   }
   useEffect(()=>{
-    api('auth/me').then(async r=>{if(r.ok)setUser(await r.json())})
-      .catch(()=>{}).finally(()=>load())
+    api('auth/me').then(async r=>{if(r.ok)setUser(await r.json())}).catch(()=>{})
+    load()
   },[])
-
-  function change(id){
-    setReceipt(null)
-    report('')
-    load(id)
-    update(n=>n+1)
+  useEffect(()=>{
+    if(view!=='Discover'||busy)return
+    const timer=setInterval(()=>{if(!document.hidden)load(null,true)},15000)
+    return ()=>clearInterval(timer)
+  },[view,busy])
+  function open(e){
+    select('');setSeats([]);setCurrent(e);go('Seats');load(e.id)
   }
-
+  function checkout(b){
+    setReceipt(b);go('Checkout')
+  }
   async function pay(bookingId){
     if(!user || paying!==null || busy) return
     setPaying(bookingId)
@@ -142,7 +187,7 @@ function App(){
       if(response.status===200 || response.status===201){
         const result=await response.json()
         setReceipt(current=>current?.id===bookingId?null:current)
-        setPaymentNote('Simulated payment confirmed. Receipt #'+result.id+' · LKR '+result.amountLkr)
+        go('My Tickets');setPaymentNote('Simulated payment confirmed. Receipt #'+result.id+' · LKR '+result.amountLkr)
         setHistory(rows=>rows.map(b=>b.id===bookingId?{...b,status:'CONFIRMED'}:b))
         try { sessionStorage.removeItem(name) } catch {}
         update(n=>n+1)
@@ -171,12 +216,12 @@ function App(){
         return
       }
       if(response.status===401){
-        remember(null);identity(null);report('Session expired. Please sign in again.')
+        remember(null);setUser(null);dialog('signin');report('Session expired. Please sign in again.')
       } else if(response.status===403) report('Booking not permitted.')
       else if(response.status===201) {
         const booking = await response.json()
-        setReceipt({...booking,title:current.title})
-        update(n=>n+1)
+        checkout(booking);setBusy(false)
+        update(n=>n+1);return
       } else if(response.status===409) report('Someone booked '+selected+' first. Pick another seat.')
       else if(response.status===404) report('This event or seat is no longer listed.')
       else if(response.status===400) report('Invalid selection. Please choose again.')
@@ -185,63 +230,87 @@ function App(){
     await load(current.id)
   }
 
-  return <main>
-    <header><b>TicketFlow<span>.</span></b><small>SRI LANKA &nbsp; / &nbsp; DEMO</small></header>
-    <h1>Campus events</h1>
-    <p>All times in Sri Lanka · Simulated payments only · No real money or card details</p>
-    <Account user={user} change={identity} busy={busy||paying!==null}/>
-    {user?.role==='ADMIN' && <Analytics key={user.id}/>}
-    <div className="grid">
-      <section aria-label="Events">
-        {events.map(e=><button key={e.id} className="event" disabled={busy}
-          aria-pressed={current?.id===e.id} onClick={()=>change(e.id)}>
-          <small>{date.format(new Date(e.startsAt))} · {e.venue}</small>
-          <strong>{e.title}</strong>
-          <span>{e.available} available · LKR {e.priceLkr}</span>
-        </button>)}
-      </section>
-      <section className="panel" aria-label="Seat selection">
-        <header><h2>Choose a seat</h2>
-          <button disabled={busy} onClick={()=>change(current?.id)}>Refresh</button></header>
-        <p>{current?.title}</p>
-        <div className="seats">
-          {seats.map(s=><button key={s.label} disabled={busy||!s.available}
-            className={s.available?'':'taken'} aria-pressed={selected===s.label}
-            aria-label={s.label+(s.available?' available':' booked')}
-            onClick={()=>{select(s.label);report('');setReceipt(null)}}>{s.label}</button>)}
-        </div>
-        <p>Crossed out seats are booked.</p>
-        <button className="confirm" disabled={busy||paying!==null||!selected||!user} onClick={book}>
-          {busy?'Please wait…':!user?'Sign in to book':selected?'Reserve Seat '+selected+' · LKR '+current.priceLkr:'Select a seat'}
-        </button>
-        <div role="status">
-          {receipt && <div className="receipt">Reservation #{receipt.id} · Pending mock payment<br/>{receipt.title} · Seat {receipt.seatLabel} · LKR {receipt.priceLkr}<br/>Use Mock Pay under My Bookings.</div>}
-          {message && <p className="alert">{message}</p>}
-        </div>
-      </section>
-    </div>
-    {user && <section className="account">
-      <h2>My Bookings</h2>
-      <div role="status">{paymentNote && <p className="receipt">{paymentNote}</p>}</div>
-      {historyError ? <p>{historyError}</p> : history.length===0 ? <p>No bookings yet.</p> :
-        history.map(b=><div className="booking" key={b.id}>
-          <div>#{b.id} · {events.find(e=>e.id===b.eventId)?.title || 'Event '+b.eventId} · Seat {b.seatLabel}
-            <small>{b.priceLkr==null?'Confirmed · Legacy booking':b.status==='PENDING'?'Pending mock payment':'Confirmed'}</small>
-          </div>
-          {b.status==='PENDING' && b.priceLkr!=null &&
-            <button className="primary" disabled={busy||paying!==null} onClick={()=>pay(b.id)}>
-              {paying===b.id?'Processing…':'Mock Pay · LKR '+b.priceLkr}
-            </button>}
-        </div>)}
-      <h2 className="payments">Payment history</h2>
-      <small>Simulated receipts only</small>
-      {!historyError && (payments.length===0 ? <p>No simulated payments yet.</p> :
-        payments.map(p=><div key={p.id} className="booking">
-          <div>Receipt #{p.id} · Booking #{p.bookingId} · LKR {p.amountLkr}
-            <small>{date.format(new Date(p.paidAt))}</small></div>
-          <TicketDownload paymentId={p.id}/>
-        </div>))}
-    </section>}
-  </main>
+
+  const locked=busy||paying!==null
+  const eventFor=b=>events.find(e=>e.id===b.eventId)
+  const event=receipt&&eventFor(receipt)
+  const selectedCount=seats.filter(s=>s.available).length
+  return <>
+    <div className="top"><header className="nav wrap">
+      <button disabled={locked} className="brand" onClick={()=>navigate('Discover')}>
+        <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+          <rect x="3" y="9" width="32" height="23" rx="5" fill="#a4e740" transform="rotate(-23 19 20)"/>
+          <path d="M5 13q0-4 4-4h25q4 0 4 4v5a4 4 0 0 0 0 8v4q0 4-4 4H9q-4 0-4-4v-4a4 4 0 0 0 0-8z" fill="#025744"/>
+          <path d="M26 10v23" stroke="#dbff89" strokeWidth="2" strokeDasharray="3 3"/>
+          <path d="M11 17h10m-10 5h7" stroke="white" strokeWidth="2.5"/>
+        </svg>TicketFlow</button>
+      <nav>{['Discover','My Tickets',...(user?.role==='ADMIN'?['Analytics']:[])].map(name=>
+        <button key={name} disabled={locked} aria-current={view===name?'page':undefined} onClick={()=>navigate(name)}>
+          {name!=='Analytics'&&<Icon name={name==='Discover'?'compass':'ticket'}/>}{name}</button>)}</nav>
+      <div className="pair">{!user&&<button className="plain" onClick={()=>dialog('signin')}>Sign in</button>}
+        <button className="primary" disabled={locked} onClick={()=>dialog(user?'account':'register')}>
+          {user?<><Icon name="user"/>Account</>:'Create account'}</button></div>
+    </header></div>
+    {modal&&<Account user={user} change={identity} busy={locked} close={()=>dialog('')} register={modal==='register'}/>}
+    <main className="wrap">
+      {catalogError&&<p role="alert">Availability unavailable. <button onClick={()=>load(view==='Seats'?current?.id:null)}>Retry</button></p>}
+      {message&&<p role="status" className="alert">{message}</p>}
+      {view==='Discover'&&(busy&&!events.length?<p role="status">Loading events…</p>:<Discover events={events} open={open}/>)}
+      {view==='Analytics'&&user?.role==='ADMIN'&&<Analytics key={user.id}/>}
+      {view==='Seats'&&current&&<>
+        <button className="back" disabled={locked} onClick={()=>navigate('Discover')}><Icon name="prev"/>All events</button>
+        <div className="split"><section className="panel">
+          <header><h2>Choose your seat</h2><button disabled={locked} onClick={()=>{report('');load(current.id)}}><Icon name="refresh"/>Refresh</button></header>
+          <div className="stage">{/cricket|cup/i.test(current.title)?'Playing field':'Stage'}</div>
+          <div className="seats">{seats.map(s=><button key={s.label} aria-pressed={s.label===selected}
+            className={s.available?'':'taken'} disabled={!s.available||locked||catalogError}
+            aria-label={s.label+(s.available?' available':' booked')} onClick={()=>{select(selected===s.label?'':s.label);report('')}}>{s.label}</button>)}</div>
+          <div className="legend"><span>Available</span><span>Selected</span><span>Booked</span></div>
+          <p role="status">{busy?'Refreshing…':selectedCount?selectedCount+' seats available':'Sold out'}</p>
+        </section><aside className="panel summary"><Poster event={current}/><h3>{current.title}</h3><Details event={current}/>
+          <div className="line">Selected seat <b>{selected||'—'}</b></div><div className="line">Ticket price <b>{lkr(current.priceLkr)}</b></div>
+          <button className="primary" disabled={locked||!selected||catalogError} onClick={user?book:()=>dialog('signin')}>
+            {user?'Reserve seat':'Sign in to reserve'}<Icon name="arrow"/></button>
+        </aside></div>
+      </>}
+      {paymentNote&&<p className="notice" role="status">{paymentNote}</p>}
+      {view==='Checkout'&&receipt&&user&&<>
+        <button className="back" disabled={locked} onClick={()=>navigate('My Tickets')}><Icon name="prev"/>My Tickets</button>
+        <div className="split"><section className="panel summary">
+          {event&&<Poster event={event}/>}<h2>{event?.title||'Event #'+receipt.eventId}</h2>
+          {event&&<Details event={event}/>}<div className="line">Seat <b>{receipt.seatLabel}</b></div>
+        </section><aside className="panel summary"><h2>Checkout</h2>
+          <div className="line">Booking <b>#{receipt.id}</b></div><div className="line">Saved ticket price <b>{lkr(receipt.priceLkr)}</b></div>
+          <div className="line total">Total <b>{lkr(receipt.priceLkr)}</b></div>
+          <button className="primary" disabled={locked} onClick={()=>pay(receipt.id)}>{paying?'Processing…':'Mock Pay · '+lkr(receipt.priceLkr)}</button>
+          <p>Simulated payment only. No money will be charged.</p>
+        </aside></div>
+      </>}
+      {view==='My Tickets'&&user&&<>
+        <header className="sectionHead"><h2>My Tickets</h2><button disabled={loading} onClick={()=>update(n=>n+1)}><Icon name="refresh"/>Refresh history</button></header>
+        {loading?<p>Loading tickets…</p>:historyError?<p role="alert">{historyError}</p>:<>
+          {!history.length&&<p className="panel">Your reserved seats will appear here.</p>}
+          {history.map(b=>{
+            const e=eventFor(b), paid=payments.find(p=>p.bookingId===b.id)
+            const pending=b.status==='PENDING'&&b.priceLkr!=null
+            return <article className="panel pass" key={b.id}>
+              {e&&<Poster event={e}/>}<div>
+                <small>{pending?'Reserved · Payment pending':b.priceLkr==null?'Confirmed · Legacy booking':'Confirmed'}</small>
+                <h3>{e?.title||'Event #'+b.eventId}</h3>{e&&<Details event={e}/>}
+                <p>Seat <b>{b.seatLabel}</b> · Booking #{b.id}{paid&&' · Receipt #'+paid.id}</p>
+              </div>
+              {pending&&<button className="primary" onClick={()=>checkout(b)}>Checkout · {lkr(b.priceLkr)}</button>}
+              {paid&&<div className="entry"><TicketQr id={paid.id}/><TicketDownload paymentId={paid.id}/></div>}
+            </article>
+          })}
+          <h3>Payment history</h3>
+          {!payments.length&&<p>No payments yet.</p>}
+          {payments.map(p=><div className="line" key={p.id}><span>Receipt #{p.id} · Booking #{p.bookingId}<br/><small>{format(p.paidAt)} · Simulated</small></span>
+            <b>{lkr(p.amountLkr)}</b></div>)}
+        </>}
+      </>}
+    </main>
+    <footer className="wrap">TicketFlow · Sri Lanka &nbsp; / &nbsp; All times in Asia/Colombo · Simulated payments</footer>
+  </>
 }
 createRoot(document.getElementById('root')).render(<App/>)
