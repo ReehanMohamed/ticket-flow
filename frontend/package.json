@@ -2,7 +2,7 @@
   "name":"ticketflow-ui",
   "private":true,
   "type":"module",
-  "scripts":{"build":"vite build"},
+  "scripts":{"build":"node posters.mjs && vite build","cdn":"node posters.mjs"},
   "dependencies":{"react":"^19.2.0","react-dom":"^19.2.0"},
   "devDependencies":{"vite":"^7.3.0"}
 }

@@ -149,4 +149,6 @@ services:
     image: node:22-alpine
     volumes:
       - ./race.mjs:/race.mjs:ro
+      - ./frontend/cricket.svg:/cricket.svg:ro
+      - ./frontend/technology.svg:/technology.svg:ro
     command: ["node", "/race.mjs"]

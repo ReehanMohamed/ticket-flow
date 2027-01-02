@@ -1,8 +1,8 @@
 import React, {useState} from 'react'
 import {post,remember,mode,logout,renew,requestNotice} from './auth.js'
 
-export function Account({user,change,busy}){
-  const [signup,setSignup]=useState(false)
+export function Account({user,change,busy,register,close}){
+  const [signup,setSignup]=useState(register)
   const [note,tell]=useState('')
   const [waiting,wait]=useState(false)
   async function run(action){
@@ -31,7 +31,11 @@ export function Account({user,change,busy}){
       change(data.user)
     })
   }
-  return <section className="account" aria-label="Account">
+  const dialog=React.useRef(null)
+  React.useEffect(()=>{dialog.current.showModal()},[])
+  return <dialog ref={dialog} onCancel={e=>{e.preventDefault();if(!waiting)close()}} aria-labelledby="authTitle">
+    <header><h2 id="authTitle">{user?'Your account':signup?'Create account':'Sign in'}</h2>
+    <button disabled={waiting} onClick={close} aria-label="Close">×</button></header>
     {user ? <div className="row">
       <strong>{user.email} · {mode().toUpperCase()}</strong>
       {mode()==='jwt' && <button disabled={busy||waiting} onClick={()=>run(async()=>{
@@ -52,5 +56,5 @@ export function Account({user,change,busy}){
       </fieldset>
     </form>}
     {note && <p role="status">{note}</p>}
-  </section>
+  </dialog>
 }

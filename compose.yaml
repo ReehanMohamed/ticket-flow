@@ -86,7 +86,10 @@ services:
       retries: 30
   app:
     <<: *backend
-    build: .
+    build:
+      context: .
+      args:
+        VITE_POSTER_ORIGIN: ${VITE_POSTER_ORIGIN:-}
     depends_on:
       kafka:
         condition: service_healthy

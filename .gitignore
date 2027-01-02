@@ -1,4 +1,7 @@
 .env
+frontend/cdn/
+frontend/public/posters/
+frontend/posters.json
 .rabbitmq.env
 .git/
 **/node_modules/

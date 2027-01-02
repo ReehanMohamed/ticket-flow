@@ -1,4 +1,222 @@
-# TicketFlow · Phase 8
+# TicketFlow · Phase 10
+
+## Local monitoring and observability
+
+Use PowerShell in the project root with the existing TicketFlow environment
+files and Docker Desktop. The Cloudflare Worker build argument and the app
+on http://127.0.0.1:8081 are unchanged.
+
+~~~powershell
+.\monitor.ps1
+~~~
+
+This builds the shared app image once, uses both Compose files, validates
+Prometheus and NGINX, checks five targets and the Grafana APIs, and exercises
+the dashboard with local traffic. It runs the existing k6 workload and
+temporarily stops app2 to observe a pending and firing alert. A finally block
+starts app2 again. Use `-SkipFailure` to avoid the interruption, `-SkipLoad`
+to omit k6 or `-SkipBuild` with an already built Phase 10 image. Anonymous
+POST probes produce real 401 outcomes without writing bookings or payments.
+The script checks all panel queries against Prometheus. The booking and
+payment charts count HTTP attempts, including retries, rather than sales.
+
+| Local service | Address |
+|---|---|
+| [TicketFlow Operations](http://127.0.0.1:3000/d/ticketflow-operations) | Grafana on port 3000 |
+| [Scrape targets](http://127.0.0.1:9090/targets) | Prometheus on port 9090 |
+| [Alert rules](http://127.0.0.1:9090/alerts) | Prometheus on port 9090 |
+
+Sign in to Grafana as `admin` with `GRAFANA_PASSWORD` in the ignored
+root .env file. The script generates it only when absent. Grafana uses the
+value to initialize its persistent database on first start. Editing .env
+later does not rotate an existing Grafana password. Avoid printing the
+expanded Compose configuration. No external notifications are configured.
+
+The overlay adds two named volumes for Grafana and Prometheus. Prometheus
+retains up to three days of samples with a 512 MB retention target. The
+write-ahead log, active data and compaction can use additional disk space.
+To stop only the monitoring services and keep the application and volumes:
+
+~~~powershell
+docker compose -f compose.yaml -f compose.monitor.yaml stop grafana prometheus kafka-exporter
+~~~
+
+### Reading the dashboard
+
+Monitoring tracks known signals such as errors and saturation. Observability
+uses those signals to investigate system behavior. This phase provides
+metrics and local alerts. The dashboard opens on the last 15 minutes and
+refreshes every five seconds.
+
+* Spring Boot Actuator exposes health without component details and a
+  Prometheus endpoint on internal port 9091. NGINX blocks Actuator routes.
+  Micrometer instruments requests, the JVM and HikariCP. The application
+  pre-registers one catalog counter per HIT, MISS and BYPASS outcome.
+* Prometheus scrapes each replica directly every five seconds with a
+  four-second timeout. The `up` metric indicates scrape reachability.
+  A successful scrape alone does not guarantee that all dependencies are up.
+* Grafana uses its provisioned Prometheus datasource at
+  `http://prometheus:9090`. PromQL is the query language used for the
+  dashboard and alert rules. For example, this query counts API requests
+  per second by replica, using one-minute rates to handle counter resets.
+
+~~~promql
+sum by (replica) (rate(http_server_requests_seconds_count{job="ticketflow",uri=~"/api/.*"}[1m]))
+~~~
+
+* Histograms count observations in latency buckets. The dashboard sums
+  bucket rates across replicas before estimating P50, P95 and P99. P95
+  estimates the time within which 95 percent of requests finished. P99
+  focuses on the slowest one percent. Idle periods can have no percentile.
+* Redis hit ratio is the HIT rate divided by HIT + MISS + BYPASS rates.
+  BYPASS means the application used PostgreSQL after a cache problem.
+  A zero denominator means there is no ratio for that interval.
+* RabbitMQ's built-in Prometheus plugin exposes per-object metrics
+  internally on port 15692. The dashboard separates ready and unacknowledged
+  messages for tf.ticket and tf.ticket.dead.
+* Kafka Exporter reads the existing broker on port 9092 and exposes metrics
+  internally on port 9308. Consumer lag is the difference between a
+  partition's latest offset and the group's committed position. Negative
+  sentinel values are excluded. No offsets are reset. The dashboard follows
+  ticketflow-analytics-v1 on ticketflow.activity.v1.
+
+### Local alerts
+
+| Alert | Condition |
+|---|---|
+| BackendUnreachable | Replica scrape down for 30 seconds |
+| BrokerMetricsMissing | RabbitMQ or Kafka Exporter scrape down for one minute |
+| DeadLetterQueuePending | Failed ticket messages present for 15 seconds |
+| KafkaConsumerLag | Total measured lag above 100 for two minutes |
+| HighApiErrorRate | More than 5% 5xx responses with at least 20 API attempts over five minutes |
+
+Prometheus evaluates rules every five seconds. A condition is pending during
+its hold period, firing once that period elapses, and inactive after recovery.
+If interrupted during the test, check `docker compose ps` and start app2
+with `docker compose start app2` if necessary.
+
+### Observed local run
+
+The Phase 10 build passed two Java tests. The existing application verification
+script passed on 8081. All five scrape targets were up, all five rules passed
+promtool, and the Grafana datasource health check and all 16 dashboard panel
+queries returned usable results. The Prometheus runtime reported 3d and
+512 MiB retention. The three internal health checks returned 200, while
+NGINX returned 404 for the health, prometheus and env paths under /actuator.
+
+The existing k6 workload ran with 10 VUs for 30 seconds against local NGINX.
+
+| Requests | Requests/s | Average | P95 | P99 | Failed | app-1 | app-2 | app-3 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,211 | 40.33 | 245.96 ms | 155.7 ms | 10 s | 0 | 404 | 404 | 403 |
+
+These are client measurements from a single local run. The slow tail
+deserves investigation. Dashboard percentiles are bucket estimates of
+server time over a rolling minute, so they can differ from k6.
+
+In a separate app2 failure test, BackendUnreachable was observed pending
+at 15:41:32, firing at 15:42:06, and resolved at 15:44:01 Sri Lanka time
+after restart. All four catalog checks during the outage succeeded via
+app-1 and app-3. The other four rules were validated but not forced to fire.
+
+## Phase 9
+
+## Discover, checkout and My Tickets
+
+Run the PowerShell setup in the NGINX section below. Leave
+`VITE_POSTER_ORIGIN` empty for local artwork. When upgrading a running
+installation, rebuild the shared app image, start the stack and reload
+the mounted NGINX configuration after validating it.
+
+~~~powershell
+docker compose build app
+docker compose up -d --no-build
+docker compose exec nginx nginx -t
+docker compose exec nginx nginx -s reload
+.\verify.ps1
+.\race.ps1
+~~~
+
+Open http://127.0.0.1:8081. Discover shows upcoming events from the API,
+with LKR amounts and dates in Asia/Colombo. The catalog refreshes every
+15 seconds while visible. Title keywords determine the category and artwork
+because the catalog does not supply a category. Search matches title and
+venue. The banner loads at high priority and other illustrations load lazily.
+
+Select a seat, then sign in or register without losing the selection. A
+reservation is final only after the database accepts the seat. A 409
+refreshes the seat map so another seat can be selected. Checkout uses the
+saved booking price. Mock Pay never requests card details. A retry reuses
+the account and booking specific UUID from sessionStorage. My Tickets
+shows pending reservations, confirmed tickets and payment history. Legacy
+bookings remain confirmed. Admins can open Analytics for a five-second
+refresh of the Kafka dashboard.
+
+### Private ticket images
+
+`GET /api/v1/payments/{id}/qr` takes a payment ID. The session or bearer
+token identifies the owner. A missing identity returns 401. Another
+account's payment or a missing ticket returns 404. While RabbitMQ processing
+is pending, the endpoint returns 202 with Retry-After. When the PDF exists,
+it returns a 200 image/png encoding the same ticket UUID as the PDF.
+The wallet fetches the image through the authenticated API and revokes
+its temporary browser URL when the ticket leaves the page.
+
+### Cloudflare poster CDN
+
+~~~powershell
+Set-Location frontend
+npm install
+npm run build
+npm run cdn
+Set-Location ..
+~~~
+
+Only the two checked-in illustrations, cricket.svg and technology.svg,
+are inputs to the poster build. The build computes SHA-256 over each
+file's exact bytes, writes local copies under frontend/public/posters,
+and produces frontend/cdn containing the two versioned SVGs and an
+exact-path _headers file. This last directory is the only intended
+CDN upload directory. The scripts do not deploy. Never upload the
+repository, application bundle, environment files, QR images or PDFs.
+
+The root Compose environment passes `VITE_POSTER_ORIGIN` to the Dockerfile
+before Vite builds the UI. For standalone builds set the variable in the
+shell. Allowed origins are `https://ticketflow-assets.reehanmhd9.workers.dev`
+and HTTPS Pages project or preview origins. Paths, ports, credentials,
+query strings and fragments are rejected. The CDN serves
+`/<name>-<sha256>.svg` at its root. A failed remote image falls back to
+`/posters/<name>-<sha256>.svg` locally. Clear the variable and rebuild
+to return to local mode.
+
+The checker defaults to the TicketFlow Worker. Use -Origin to check Pages.
+It checks the two expected paths, raw hashes, SVG MIME types and cache
+directives and reports elapsed milliseconds and CF-Cache-Status when present.
+
+~~~powershell
+.\check-cdn.ps1
+.\check-cdn.ps1 -Origin 'https://your-project.pages.dev'
+~~~
+
+NGINX keeps API and private ticket responses private, no-store. HTML and
+missing assets use no-cache. Only successful versioned JS, CSS and poster
+paths receive public, max-age=31536000, immutable. NGINX proxy caching is
+disabled. The race suite checks these policies and compares served poster
+bytes against the source SVGs. The QR tests cover owner access, a wrong
+account, anonymous access, pending delivery and PNG bytes. Maven also
+decodes the QR symbols in both formats.
+
+### Local Phase 9 verification
+
+Both Java tests and the isolated analytics and regression suites passed.
+The test browser completed registration with a selected seat, reserved it,
+made a mock payment, displayed the QR and downloaded a PDF. A mobile JWT
+login and renewal recovered the same ticket. The catalog fit 320, 390,
+768 and 1360 pixel viewports. Blocking the configured remote poster requests
+in Chrome exercised local fallback. These checks used local infrastructure.
+No Cloudflare deployment or live edge measurement was performed.
+
+## Phase 8
 
 ## NGINX and horizontal scaling
 

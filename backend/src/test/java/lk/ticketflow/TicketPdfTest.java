@@ -13,6 +13,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TicketPdfTest {
     @Test
+    void walletPngDecodesToTicketReference() throws Exception {
+        var reference = UUID.randomUUID();
+        var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(TicketPdf.qrPng(reference)));
+        int w=image.getWidth(), h=image.getHeight();
+        var pixels = new RGBLuminanceSource(w,h,image.getRGB(0,0,w,h,null,0,w));
+        var decoded = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(pixels)));
+        assertEquals(reference.toString(),decoded.getText());
+    }
+
+    @Test
     void renderedTicketContainsOnlyTheReferenceInItsQrCode() throws Exception {
         UUID reference = UUID.randomUUID();
         var ticket = new TicketRepository.Details(reference,"Campus Cricket Cup","Kelaniya",

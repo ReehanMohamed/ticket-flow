@@ -23,7 +23,7 @@ public class ApiFilter extends OncePerRequestFilter {
             return;
         }
         if (request.getRequestURI().startsWith("/api/"))
-            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Cache-Control", "private, no-store");
         response.setHeader("X-Frame-Options","DENY");
         response.setHeader("X-Content-Type-Options","nosniff");
         chain.doFilter(request,response);

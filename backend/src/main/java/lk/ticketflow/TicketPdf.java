@@ -57,6 +57,29 @@ final class TicketPdf {
         text("SIMULATED   /   NO CASH VALUE",520,33,10,GREEN,bold,170);
     }
 
+    static byte[] qrPng(java.util.UUID reference) throws IOException {
+        try {
+            var matrix = Encoder.encode(reference.toString(), ErrorCorrectionLevel.M).getMatrix();
+            int scale=8, margin=4, side=(matrix.getWidth()+2*margin)*scale;
+            var image = new java.awt.image.BufferedImage(side,side,java.awt.image.BufferedImage.TYPE_BYTE_BINARY);
+            var graphics = image.createGraphics();
+            try {
+                graphics.setColor(java.awt.Color.WHITE);
+                graphics.fillRect(0,0,side,side);
+                graphics.setColor(java.awt.Color.BLACK);
+                for (int y=0; y<matrix.getHeight(); y++)
+                    for (int x=0; x<matrix.getWidth(); x++)
+                        if (matrix.get(x,y)==1)
+                            graphics.fillRect((x+margin)*scale,(y+margin)*scale,scale,scale);
+            } finally { graphics.dispose(); }
+            var bytes = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image,"png",bytes);
+            return bytes.toByteArray();
+        } catch (com.google.zxing.WriterException ex) {
+            throw new IOException("Cannot encode ticket reference",ex);
+        }
+    }
+
     private void qr(String reference) throws IOException {
         try {
             var matrix = Encoder.encode(reference, ErrorCorrectionLevel.M).getMatrix();

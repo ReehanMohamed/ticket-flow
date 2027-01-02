@@ -3,6 +3,7 @@ WORKDIR /ui
 COPY frontend/package.json .
 RUN npm install --no-fund --no-audit
 COPY frontend/ .
+ARG VITE_POSTER_ORIGIN=""
 RUN npm run build
 
 FROM maven:3.9-eclipse-temurin-21 AS builder
